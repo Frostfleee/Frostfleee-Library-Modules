@@ -1,0 +1,11 @@
+{
+	"frostfleeelib.hud.key.attack": "LTM",
+	"frostfleeelib.hud.key.use": "PTM",
+	"frostfleeelib.hud.key.scroll_up": "Kolečko ↑",
+	"frostfleeelib.hud.key.scroll_down": "Kolečko ↓",
+	"frostfleeelib.hud.hold": "Držet",
+	"frostfleeelib.hud.push": "Strčit",
+	"frostfleeelib.hud.closer": "Blíž",
+	"frostfleeelib.hud.further": "Dál",
+	"frostfleeelib.hud.held": "Už ho někdo drží!"
+}

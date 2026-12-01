@@ -1,0 +1,11 @@
+{
+	"frostfleeelib.hud.key.attack": "ЛКМ",
+	"frostfleeelib.hud.key.use": "ПКМ",
+	"frostfleeelib.hud.key.scroll_up": "Коліщатко ↑",
+	"frostfleeelib.hud.key.scroll_down": "Коліщатко ↓",
+	"frostfleeelib.hud.hold": "Тримати",
+	"frostfleeelib.hud.push": "Штовхнути",
+	"frostfleeelib.hud.closer": "Ближче",
+	"frostfleeelib.hud.further": "Далі",
+	"frostfleeelib.hud.held": "Його вже хтось тримає!"
+}

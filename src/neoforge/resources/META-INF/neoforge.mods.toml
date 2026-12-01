@@ -1,0 +1,33 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+license = "MIT"
+
+[[mods]]
+modId = "frostfleeelib"
+version = "${version}"
+displayName = "Frostfleee Library Modules"
+authors = "Frostfleee"
+logoFile = "assets/frostfleeelib/icon.png"
+description = '''
+Frostfleee's shared library: the ragdoll physics engine and the ragdoll drawing that Ragdoll Deaths and Ragdoll Stuff are built on. It does nothing on its own.
+'''
+
+[[mixins]]
+config = "frostfleeelib.mixins.json"
+
+[[mixins]]
+config = "frostfleeelib.ghosts.mixins.json"
+
+[[dependencies.frostfleeelib]]
+modId = "neoforge"
+type = "required"
+versionRange = "[1,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.frostfleeelib]]
+modId = "minecraft"
+type = "required"
+versionRange = "${minecraftRange}"
+ordering = "NONE"
+side = "BOTH"

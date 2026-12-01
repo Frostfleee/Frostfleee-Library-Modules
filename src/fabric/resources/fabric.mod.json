@@ -1,0 +1,39 @@
+{
+	"schemaVersion": 1,
+	"id": "frostfleeelib",
+	"version": "${version}",
+	"name": "Frostfleee Library Modules",
+	"description": "Frostfleee's shared library: the ragdoll physics engine and the ragdoll drawing that Ragdoll Deaths and Ragdoll Stuff are built on. It does nothing on its own.",
+	"authors": [
+		"Frostfleee"
+	],
+	"license": "MIT",
+	"icon": "assets/frostfleeelib/icon.png",
+	"environment": "*",
+	"entrypoints": {
+		"client": [
+			"com.frostfleee.lib.fabric.FabricClient"
+		]
+	},
+	"mixins": [
+		{
+			"config": "frostfleeelib.mixins.json",
+			"environment": "*"
+		}
+	],
+	"depends": {
+		"fabricloader": ">=0.18.0",
+		"minecraft": "${minecraftRange}",
+		"java": ">=25",
+		"fabric-api-base": "*",
+		"fabric-lifecycle-events-v1": "*",
+		"fabric-rendering-v1": "*"
+	},
+	"custom": {
+		"modmenu": {
+			"badges": [
+				"library"
+			]
+		}
+	}
+}

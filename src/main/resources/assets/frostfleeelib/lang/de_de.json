@@ -1,0 +1,11 @@
+{
+	"frostfleeelib.hud.key.attack": "LMT",
+	"frostfleeelib.hud.key.use": "RMT",
+	"frostfleeelib.hud.key.scroll_up": "Mausrad ↑",
+	"frostfleeelib.hud.key.scroll_down": "Mausrad ↓",
+	"frostfleeelib.hud.hold": "Halten",
+	"frostfleeelib.hud.push": "Schubsen",
+	"frostfleeelib.hud.closer": "Näher",
+	"frostfleeelib.hud.further": "Weiter",
+	"frostfleeelib.hud.held": "Wird schon gehalten!"
+}

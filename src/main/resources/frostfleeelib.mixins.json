@@ -1,0 +1,44 @@
+{
+	"required": true,
+	"package": "com.frostfleee.lib.mixin",
+	"compatibilityLevel": "JAVA_25",
+	"mixins": [
+		"ExplosionMixin"
+	],
+	"client": [
+		"ArmorBurnMixin",
+		"BodyHudMixin",
+		"BodyInputMixin",
+		"BodyScrollMixin",
+		"CameraMixin",
+		"CreateWorldScreenAccessor",
+		"ClientPacketListenerMixin",
+		"EntityRenderDispatcherMixin",
+		"EntityCullingMixin",
+		"EntityRendererMixin",
+		"EntityRenderStateMixin",
+		"HeldItemBurnMixin",
+		"HorseMarkingBurnMixin",
+		"LivingEntityMixin",
+		"LivingEntityRendererAccessor",
+		"LivingEntityRendererMixin",
+		"MinecraftInputInvoker",
+		"MinecraftMixin",
+		"ModelFeatureRendererMixin",
+		"ModelPartAccessor",
+		"MouseGrabMixin",
+		"MouseScrollInvoker",
+		"PistonStartMixin",
+		"SkinLayerBurnMixin",
+		"SlimeOuterBurnMixin",
+		"StuckInLimbMixin",
+		"SulfurCubeBlockMixin",
+		"WolfCollarBurnMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	},
+	"overwrites": {
+		"requireAnnotations": true
+	}
+}

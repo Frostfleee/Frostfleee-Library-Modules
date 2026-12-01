@@ -1,0 +1,11 @@
+{
+	"frostfleeelib.hud.key.attack": "左クリック",
+	"frostfleeelib.hud.key.use": "右クリック",
+	"frostfleeelib.hud.key.scroll_up": "ホイール ↑",
+	"frostfleeelib.hud.key.scroll_down": "ホイール ↓",
+	"frostfleeelib.hud.hold": "つかむ",
+	"frostfleeelib.hud.push": "押す",
+	"frostfleeelib.hud.closer": "近づける",
+	"frostfleeelib.hud.further": "遠ざける",
+	"frostfleeelib.hud.held": "すでに誰かがつかんでいます！"
+}

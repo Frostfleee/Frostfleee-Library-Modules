@@ -1,0 +1,11 @@
+{
+	"frostfleeelib.hud.key.attack": "Clic gauche",
+	"frostfleeelib.hud.key.use": "Clic droit",
+	"frostfleeelib.hud.key.scroll_up": "Molette ↑",
+	"frostfleeelib.hud.key.scroll_down": "Molette ↓",
+	"frostfleeelib.hud.hold": "Tenir",
+	"frostfleeelib.hud.push": "Pousser",
+	"frostfleeelib.hud.closer": "Rapprocher",
+	"frostfleeelib.hud.further": "Éloigner",
+	"frostfleeelib.hud.held": "Déjà tenu par quelqu'un !"
+}

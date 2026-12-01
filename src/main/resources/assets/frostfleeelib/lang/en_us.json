@@ -1,0 +1,11 @@
+{
+	"frostfleeelib.hud.key.attack": "LMB",
+	"frostfleeelib.hud.key.use": "RMB",
+	"frostfleeelib.hud.key.scroll_up": "SCRL ↑",
+	"frostfleeelib.hud.key.scroll_down": "SCRL ↓",
+	"frostfleeelib.hud.hold": "Hold",
+	"frostfleeelib.hud.push": "Push",
+	"frostfleeelib.hud.closer": "Closer",
+	"frostfleeelib.hud.further": "Further",
+	"frostfleeelib.hud.held": "Already being held!"
+}

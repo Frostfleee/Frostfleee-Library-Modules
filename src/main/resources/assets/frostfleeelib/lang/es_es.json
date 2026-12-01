@@ -1,0 +1,11 @@
+{
+	"frostfleeelib.hud.key.attack": "Clic izq.",
+	"frostfleeelib.hud.key.use": "Clic der.",
+	"frostfleeelib.hud.key.scroll_up": "Rueda ↑",
+	"frostfleeelib.hud.key.scroll_down": "Rueda ↓",
+	"frostfleeelib.hud.hold": "Sujetar",
+	"frostfleeelib.hud.push": "Empujar",
+	"frostfleeelib.hud.closer": "Acercar",
+	"frostfleeelib.hud.further": "Alejar",
+	"frostfleeelib.hud.held": "¡Ya lo está sujetando alguien!"
+}

@@ -1,0 +1,11 @@
+{
+	"frostfleeelib.hud.key.attack": "Chuột trái",
+	"frostfleeelib.hud.key.use": "Chuột phải",
+	"frostfleeelib.hud.key.scroll_up": "Cuộn ↑",
+	"frostfleeelib.hud.key.scroll_down": "Cuộn ↓",
+	"frostfleeelib.hud.hold": "Giữ",
+	"frostfleeelib.hud.push": "Đẩy",
+	"frostfleeelib.hud.closer": "Gần hơn",
+	"frostfleeelib.hud.further": "Xa hơn",
+	"frostfleeelib.hud.held": "Đã có người giữ!"
+}

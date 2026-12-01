@@ -1,0 +1,11 @@
+{
+	"frostfleeelib.hud.key.attack": "Tasto sx",
+	"frostfleeelib.hud.key.use": "Tasto dx",
+	"frostfleeelib.hud.key.scroll_up": "Rotella ↑",
+	"frostfleeelib.hud.key.scroll_down": "Rotella ↓",
+	"frostfleeelib.hud.hold": "Tieni",
+	"frostfleeelib.hud.push": "Spingi",
+	"frostfleeelib.hud.closer": "Avvicina",
+	"frostfleeelib.hud.further": "Allontana",
+	"frostfleeelib.hud.held": "È già tenuto da qualcuno!"
+}

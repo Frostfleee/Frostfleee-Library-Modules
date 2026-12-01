@@ -1,0 +1,11 @@
+{
+	"frostfleeelib.hud.key.attack": "左键",
+	"frostfleeelib.hud.key.use": "右键",
+	"frostfleeelib.hud.key.scroll_up": "滚轮 ↑",
+	"frostfleeelib.hud.key.scroll_down": "滚轮 ↓",
+	"frostfleeelib.hud.hold": "抓住",
+	"frostfleeelib.hud.push": "推动",
+	"frostfleeelib.hud.closer": "拉近",
+	"frostfleeelib.hud.further": "推远",
+	"frostfleeelib.hud.held": "已经有人抓住了！"
+}

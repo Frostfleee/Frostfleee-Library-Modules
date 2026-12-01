@@ -1,0 +1,17 @@
+package com.frostfleee.lib.core;
+
+public enum Special {
+	NONE,
+	SNOW_GOLEM,
+	WARDEN,
+	ROLL_ONTO_BACK,
+	SKELETON,
+	CREEPER,
+	RAVAGER,
+	MAGMA_CUBE,
+	BLAZE,
+	BREEZE,
+	GUARDIAN,
+	NAUTILUS,
+	ZOMBIE_NAUTILUS
+}

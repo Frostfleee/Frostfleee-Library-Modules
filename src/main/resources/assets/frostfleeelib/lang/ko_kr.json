@@ -1,0 +1,11 @@
+{
+	"frostfleeelib.hud.key.attack": "좌클릭",
+	"frostfleeelib.hud.key.use": "우클릭",
+	"frostfleeelib.hud.key.scroll_up": "휠 ↑",
+	"frostfleeelib.hud.key.scroll_down": "휠 ↓",
+	"frostfleeelib.hud.hold": "잡기",
+	"frostfleeelib.hud.push": "밀기",
+	"frostfleeelib.hud.closer": "가까이",
+	"frostfleeelib.hud.further": "멀리",
+	"frostfleeelib.hud.held": "이미 누군가 잡고 있습니다!"
+}

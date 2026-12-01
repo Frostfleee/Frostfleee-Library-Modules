@@ -1,0 +1,11 @@
+{
+	"frostfleeelib.hud.key.attack": "LPM",
+	"frostfleeelib.hud.key.use": "PPM",
+	"frostfleeelib.hud.key.scroll_up": "Kółko ↑",
+	"frostfleeelib.hud.key.scroll_down": "Kółko ↓",
+	"frostfleeelib.hud.hold": "Trzymaj",
+	"frostfleeelib.hud.push": "Pchnij",
+	"frostfleeelib.hud.closer": "Bliżej",
+	"frostfleeelib.hud.further": "Dalej",
+	"frostfleeelib.hud.held": "Ktoś już to trzyma!"
+}

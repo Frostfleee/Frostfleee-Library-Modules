@@ -1,0 +1,11 @@
+{
+	"frostfleeelib.hud.key.attack": "LMK",
+	"frostfleeelib.hud.key.use": "RMK",
+	"frostfleeelib.hud.key.scroll_up": "Scroll ↑",
+	"frostfleeelib.hud.key.scroll_down": "Scroll ↓",
+	"frostfleeelib.hud.hold": "Vasthouden",
+	"frostfleeelib.hud.push": "Duwen",
+	"frostfleeelib.hud.closer": "Dichterbij",
+	"frostfleeelib.hud.further": "Verder weg",
+	"frostfleeelib.hud.held": "Wordt al vastgehouden!"
+}

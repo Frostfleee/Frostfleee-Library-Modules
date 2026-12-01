@@ -1,0 +1,11 @@
+{
+	"frostfleeelib.hud.key.attack": "BEM",
+	"frostfleeelib.hud.key.use": "BDM",
+	"frostfleeelib.hud.key.scroll_up": "Scroll ↑",
+	"frostfleeelib.hud.key.scroll_down": "Scroll ↓",
+	"frostfleeelib.hud.hold": "Segurar",
+	"frostfleeelib.hud.push": "Empurrar",
+	"frostfleeelib.hud.closer": "Aproximar",
+	"frostfleeelib.hud.further": "Afastar",
+	"frostfleeelib.hud.held": "Já está sendo segurado!"
+}

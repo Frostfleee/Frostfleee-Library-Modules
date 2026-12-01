@@ -1,0 +1,108 @@
+plugins {
+	id 'java'
+	id 'net.neoforged.moddev' version '2.0.148'
+}
+
+// A standalone build over the shared sources in ../src: the common code, the game-version compat code, and the
+// NeoForge entrypoint. Run it with ./gradlew -p neoforge build from the project root.
+def src = rootDir.toPath().resolve('../src').normalize().toFile()
+def compat = project.compat
+
+// Build outside OneDrive, whose sync locks files under build/ mid-build.
+layout.buildDirectory = file("${System.getenv('LOCALAPPDATA')}/frostfleeelib-build/neoforge")
+
+version = project.mod_version
+base {
+	archivesName = 'frostfleee-library-modules-neoforge'
+}
+
+// 26.x runs on Java 25, 1.21.x on Java 21.
+def javaVersion = (project.findProperty('java_version') ?: '25') as int
+java.toolchain.languageVersion = JavaLanguageVersion.of(javaVersion)
+
+sourceSets {
+	main {
+		java {
+			srcDirs = ["$src/main/java", "$src/$compat/java", "$src/neoforge/java", "$src/forgelike_$compat/java"]
+		}
+		resources {
+			srcDirs = ["$src/main/resources", "$src/neoforge/resources", "$src/forgelike/resources", "$src/forgelike_$compat/resources"]
+		}
+	}
+}
+
+// 1.21 and 1.21.1 need some game classes opened (src/forgelike_mc1_21_0/resources/META-INF/accesstransformer.cfg).
+def atFile = file("$src/forgelike_$compat/resources/META-INF/accesstransformer.cfg")
+
+neoForge {
+	version = project.neo_version
+	if (atFile.exists()) {
+		accessTransformers = files(atFile)
+	}
+	// ./gradlew -p neoforge runClient starts the game with the mod, for checking it loads.
+	runs {
+		client {
+			client()
+			gameDirectory = layout.buildDirectory.dir('run').get().asFile
+			// Verbose Mixin logging lists every class the mod changes.
+			jvmArgument('-Dmixin.debug.verbose=true')
+			// -Pselftest makes the game create a world, kill some mobs and the player, log SELFTEST lines and quit (see SelfTest).
+			if (project.hasProperty('selftest')) {
+				jvmArgument('-Dfrostfleeelib.selftest=true')
+			}
+		}
+	}
+	mods {
+		frostfleeelib {
+			sourceSet(sourceSets.main)
+		}
+	}
+}
+
+processResources {
+	def props = [version: project.mod_version, minecraftRange: project.minecraft_range]
+	inputs.properties props
+	// the mixin list depends on the game version; bump filterRevision when editing the filters below
+	inputs.property 'compat', compat
+	inputs.property 'filterRevision', 7
+	// NeoForge 26.2 renamed the square icon's key to iconFile and warns at startup about logoFile; older versions only
+	// know logoFile.
+	def neoParts = project.neo_version.tokenize('.')
+	def iconFileKnown = (neoParts[0] as int) > 26 || (neoParts[0] as int) == 26 && (neoParts[1] as int) >= 2
+	inputs.property 'iconFileKnown', iconFileKnown
+	filesMatching('META-INF/neoforge.mods.toml') {
+		expand props
+		if (iconFileKnown) {
+			filter { it.startsWith('logoFile = ') ? it.replace('logoFile = ', 'iconFile = ') : it }
+		}
+		if (atFile.exists()) {
+			filter { it == 'config = "frostfleeelib.ghosts.mixins.json"' ? it + '\n\n[[accessTransformers]]\nfile = "META-INF/accesstransformer.cfg"' : it }
+		}
+	}
+	if (javaVersion >= 25) {
+		// The ghost mixin is built for Java 25 here, like the rest; saying Java 21 made Mixin warn about its class version.
+		filesMatching('frostfleeelib.ghosts.mixins.json') {
+			filter { it.replace('"JAVA_21"', '"JAVA_25"') }
+		}
+	}
+	if (javaVersion < 25) {
+		filesMatching('frostfleeelib.mixins.json') {
+			filter { it.replace('"JAVA_25"', '"JAVA_21"') }
+			// 1.21 to 1.21.8 have no projection of their own: the outline asks the game for its field of view.
+			if (compat in ['mc1_21_0', 'mc1_21_2', 'mc1_21_5']) {
+				filter { it.replace('"CameraMixin",', '"CameraMixin", "GameRendererFovInvoker",') }
+			}
+			// 1.21 and 1.21.1 have no render states: their hooks make the mod's own stand-ins instead (src/mc1_21_0).
+			if (compat == 'mc1_21_0') {
+				filter { it.replace('"EntityRendererMixin",', '"ModelBakeMixin", "ModelRootMixin", "AgeableListModelAccessor", "CubeAccessor", "SlimeSquishMixin",').replace('"LivingEntityRendererAccessor",', '"LivingEntityRendererFlipAccessor",') }
+				filter { it.replace('"EntityRenderStateMixin",', '') }
+			}
+		}
+	}
+}
+
+jar {
+	from("$src/../LICENSE") {
+		rename { "${it}_frostfleeelib" }
+	}
+}
