@@ -2,7 +2,7 @@ package com.frostfleee.lib.client;
 
 import com.frostfleee.lib.core.JointRole;
 import com.frostfleee.lib.core.RagdollConfig;
-import com.frostfleee.lib.core.WaterBehavior;
+import com.frostfleee.lib.core.DeathFluids;
 import com.frostfleee.lib.physics.Body;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.FluidTags;
@@ -26,26 +26,13 @@ import net.minecraft.world.phys.Vec3;
  * so it rises only slowly.
  */
 final class FluidForces {
-	private static final double GRAVITY = 32.0;
-	/** How readily each part floats, as its buoyancy against its weight: above 1 it rises, below it sinks. */
-	private static final double TORSO_FLOAT = 1.35;
-	private static final double TORSO_NEUTRAL = 1.0;
-	private static final double TORSO_SINK = 0.75;
-	private static final double HEAD_FLOAT = 1.1;
-	private static final double LIMB_FLOAT = 0.97;
-	/** Lava is denser than water: everything floats higher in it, until it starts to sink in. */
-	private static final double LAVA_FLOAT = 1.6;
-	private static final double LAVA_SINKING = 0.9;
-	/** How strongly water and lava hold a fully submerged part back, per second, moving and turning. */
-	private static final double WATER_DRAG = 2.2;
-	private static final double WATER_SPIN_DRAG = 2.5;
-	private static final double LAVA_DRAG = 7.0;
-	/**
-	 * Drag that grows with speed, per block of speed: a body hitting the water fast is stopped within a block or two,
-	 * as water really does, while one floating gently is held back no more than before.
-	 */
-	private static final double WATER_SPEED_DRAG = 0.3;
-	private static final double LAVA_SPEED_DRAG = 0.6;
+	// The float and drag numbers for dead bodies are shared with the server's corpses (see DeathFluids).
+	private static final double GRAVITY = DeathFluids.GRAVITY;
+	private static final double WATER_DRAG = DeathFluids.WATER_DRAG;
+	private static final double WATER_SPIN_DRAG = DeathFluids.WATER_SPIN_DRAG;
+	private static final double LAVA_DRAG = DeathFluids.LAVA_DRAG;
+	private static final double WATER_SPEED_DRAG = DeathFluids.WATER_SPEED_DRAG;
+	private static final double LAVA_SPEED_DRAG = DeathFluids.LAVA_SPEED_DRAG;
 	/** How fast a current carries a floating body along, blocks per second, for the strongest flow. */
 	private static final double CURRENT = 3.2;
 	/**
@@ -61,8 +48,6 @@ final class FluidForces {
 	/** Powder snow holds a body up like a thick liquid would: it ends a little more than half sunk in. */
 	private static final double POWDER_SNOW_LIFT = 1.7;
 
-	/** After this long in lava, with Sink in Lava on, the body starts to go under. */
-	static final int LAVA_SINK_TICKS = 50;
 
 	private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
 	// What the last sample found for the part.
@@ -145,19 +130,11 @@ final class FluidForces {
 	}
 
 	private static double waterFloat(JointRole role, boolean torso, RagdollConfig config) {
-		if (torso) {
-			return switch (config.waterBehavior) {
-				case FLOAT -> TORSO_FLOAT;
-				case SINK -> TORSO_SINK;
-				case NEUTRAL -> TORSO_NEUTRAL;
-			};
-		}
-		double sink = config.waterBehavior == WaterBehavior.SINK ? 0.85 : 1.0;
-		return (role == JointRole.HEAD ? HEAD_FLOAT : LIMB_FLOAT) * sink;
+		return DeathFluids.waterFloat(role, torso, config);
 	}
 
 	private static double lavaFloat(PhysicsRagdoll ragdoll, RagdollConfig config) {
-		return config.lavaSink && ragdoll.lavaTicks > LAVA_SINK_TICKS ? LAVA_SINKING : LAVA_FLOAT;
+		return DeathFluids.lavaFloat(ragdoll.lavaTicks, config);
 	}
 
 	/**

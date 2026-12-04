@@ -364,6 +364,73 @@ public final class PhysicsWorld {
 			b.refresh();
 			b.updateBounds(0.0);
 		}
+		for (Joint j : is.joints) {
+			if (!j.broken && j.type == Joint.Type.HINGE) {
+				projectHinge(j);
+			}
+		}
+	}
+
+	/** A knee or an elbow further past its stop than this, in radians, is turned back (see projectHinge). */
+	static final double PROJECT_ANGLE = Math.toRadians(6.0);
+	/** How far it is turned back in one step at most: 180 degrees a second, a quick but no sudden move. */
+	private static final double PROJECT_TURN = Math.toRadians(3.0);
+
+	/**
+	 * Turns a knee or an elbow that is far past its stop back towards it, a little each step. The stop is a soft limit,
+	 * and a light lower leg pressed between the floor and a heavy body could be held far past it: a zombie landing on
+	 * its knees folded one 82 degrees past its stop and came to rest that way (2026-12-02), more often when the game was
+	 * busy and the physics took two substeps instead of three, which softens every joint. Like the projection of a
+	 * pulled-apart joint above, this has the last word over the contacts.
+	 */
+	private static void projectHinge(Joint j) {
+		if (j.hi >= Math.PI && j.lo <= -Math.PI) {
+			return;
+		}
+		Body a = j.a, b = j.b;
+		// Only the lower half of a limb, which hangs from this joint alone: turning it moves nothing else.
+		if (b.im == 0.0 || b.linked.length != 1) {
+			return;
+		}
+		a.refresh();
+		b.refresh();
+		double tax = a.r00 * j.tax + a.r01 * j.tay + a.r02 * j.taz, tay = a.r10 * j.tax + a.r11 * j.tay + a.r12 * j.taz, taz = a.r20 * j.tax + a.r21 * j.tay + a.r22 * j.taz;
+		double sax = a.r00 * j.sax + a.r01 * j.say + a.r02 * j.saz, say = a.r10 * j.sax + a.r11 * j.say + a.r12 * j.saz, saz = a.r20 * j.sax + a.r21 * j.say + a.r22 * j.saz;
+		double sbx = b.r00 * j.sbx + b.r01 * j.sby + b.r02 * j.sbz, sby = b.r10 * j.sbx + b.r11 * j.sby + b.r12 * j.sbz, sbz = b.r20 * j.sbx + b.r21 * j.sby + b.r22 * j.sbz;
+		double angle = Joint.unwrap(angleBetween(sax, say, saz, sbx, sby, sbz, tax, tay, taz), j.lo, j.hi);
+		double past = angle > j.hi ? angle - j.hi : angle < j.lo ? angle - j.lo : 0.0;
+		if (Math.abs(past) <= PROJECT_ANGLE) {
+			return;
+		}
+		double turn = -Math.signum(past) * Math.min(Math.abs(past) - PROJECT_ANGLE, PROJECT_TURN);
+		// B turns about the axis through the joint's anchor (in A), and keeps no spin further past the stop.
+		double pax = a.r00 * j.ax + a.r01 * j.ay + a.r02 * j.az, pay = a.r10 * j.ax + a.r11 * j.ay + a.r12 * j.az, paz = a.r20 * j.ax + a.r21 * j.ay + a.r22 * j.az;
+		double px = a.x + pax, py = a.y + pay, pz = a.z + paz;
+		double ox = b.x - px, oy = b.y - py, oz = b.z - pz;
+		double cos = Math.cos(turn), sin = Math.sin(turn), dot = tax * ox + tay * oy + taz * oz;
+		double cx = tay * oz - taz * oy, cy = taz * ox - tax * oz, cz = tax * oy - tay * ox;
+		b.x = px + ox * cos + cx * sin + tax * dot * (1.0 - cos);
+		b.y = py + oy * cos + cy * sin + tay * dot * (1.0 - cos);
+		b.z = pz + oz * cos + cz * sin + taz * dot * (1.0 - cos);
+		double hs = Math.sin(turn / 2.0), hc = Math.cos(turn / 2.0);
+		double rx = tax * hs, ry = tay * hs, rz = taz * hs;
+		double qx = hc * b.qx + rx * b.qw + ry * b.qz - rz * b.qy;
+		double qy = hc * b.qy + ry * b.qw + rz * b.qx - rx * b.qz;
+		double qz = hc * b.qz + rz * b.qw + rx * b.qy - ry * b.qx;
+		double qw = hc * b.qw - rx * b.qx - ry * b.qy - rz * b.qz;
+		double n = 1.0 / Math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+		b.qx = qx * n;
+		b.qy = qy * n;
+		b.qz = qz * n;
+		b.qw = qw * n;
+		double spin = (b.wx - a.wx) * tax + (b.wy - a.wy) * tay + (b.wz - a.wz) * taz;
+		if (spin * past > 0.0) {
+			b.wx -= spin * tax;
+			b.wy -= spin * tay;
+			b.wz -= spin * taz;
+		}
+		b.refresh();
+		b.updateBounds(0.0);
 	}
 
 	/** Coefficients that turn a rigid constraint into a stiff spring of the given frequency and damping ratio. */
@@ -450,6 +517,7 @@ public final class PhysicsWorld {
 			is.boxMaxZ = is.maxZ + BOX_PAD;
 			boxes.clear();
 			colliders.collect(is.boxMinX, is.boxMinY, is.boxMinZ, is.boxMaxX, is.boxMaxY, is.boxMaxZ, boxes);
+			boxes.joinStacks();
 		}
 		double[] d = boxes.data;
 		for (Body b : is.bodies) {
@@ -562,6 +630,7 @@ public final class PhysicsWorld {
 		}
 		probe.clear();
 		colliders.collect(is.boxMinX, is.boxMinY, is.boxMinZ, is.boxMaxX, is.boxMaxY, is.boxMaxZ, probe);
+		probe.joinStacks();
 		if (probe.count != is.statics.count) {
 			return true;
 		}
@@ -906,7 +975,7 @@ public final class PhysicsWorld {
 			setAngle(j.axis2, a, b, ox, oy, oz);
 			j.axis2.c = cx * ox + cy * oy + cz * oz;
 			if (j.hi < Math.PI || j.lo > -Math.PI) {
-				double angle = angleBetween(sax, say, saz, sbx, sby, sbz, tax, tay, taz);
+				double angle = Joint.unwrap(angleBetween(sax, say, saz, sbx, sby, sbz, tax, tay, taz), j.lo, j.hi);
 				setLimit(j.limit1, a, b, tax, tay, taz, angle, j.lo, j.hi);
 			} else {
 				j.limit1.active = false;

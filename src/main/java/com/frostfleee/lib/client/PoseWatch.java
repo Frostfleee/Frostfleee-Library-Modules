@@ -31,6 +31,18 @@ final class PoseWatch {
 	static String fastestPart = "none";
 	private static final double SHAKE_DEGREES_PER_TICK = 12.0;
 	private static final Map<String, Integer> logged = new java.util.HashMap<>();
+	/**
+	 * The shakes counted at a body's latest sampled age: where each shaking part was. A part's overlay (a player's
+	 * sleeve or trouser leg, a zombie's hat) is drawn from the same physics part and turns with it, so its shake is the
+	 * same one: counted once. Counted twice, five shakes of a 2026-12-03 game read as nine, over the limit of eight;
+	 * over 617 games none ever had more than five shaking parts.
+	 */
+	private static final Map<PhysicsRagdoll, Counted> COUNTED = new java.util.WeakHashMap<>();
+
+	private static final class Counted {
+		double time = Double.NaN;
+		final java.util.List<float[]> where = new java.util.ArrayList<>();
+	}
 
 	private static final class Seen {
 		final Quaternionf rotation = new Quaternionf();
@@ -93,13 +105,13 @@ final class PoseWatch {
 				}
 			}
 		}
-		sampleTurn(last, wanted, time, ragdoll, path, part, above, target);
+		sampleTurn(last, wanted, wantedAt, time, ragdoll, path, part, above, target);
 		last.rotation.set(wanted);
 		last.position.set(wantedAt);
 		last.time = time;
 	}
 
-	private void sampleTurn(Seen s, Quaternionf now, double time, PhysicsRagdoll ragdoll, String[] path, ModelPart part, Matrix4f above, Matrix4f target) {
+	private void sampleTurn(Seen s, Quaternionf now, Vector3f at, double time, PhysicsRagdoll ragdoll, String[] path, ModelPart part, Matrix4f above, Matrix4f target) {
 		if (s.sampledAt < 0.0) {
 			s.sampled.set(now);
 			s.sampledAt = time;
@@ -127,12 +139,31 @@ final class PoseWatch {
 		}
 		double before = s.turn.length();
 		if (perTick > SHAKE_DEGREES_PER_TICK && before > SHAKE_DEGREES_PER_TICK && spin.dot(s.turn) < -0.5 * perTick * before) {
-			shakes++;
+			if (firstAt(ragdoll, time, now, at)) {
+				shakes++;
+			}
 			log("shaking at age " + String.format(java.util.Locale.ROOT, "%.0f", time), ragdoll, path, perTick, before, part, above, target);
 		}
 		s.turn.set(spin);
 		s.sampled.set(now);
 		s.sampledAt = time;
+	}
+
+	/** Whether no part of this body drawn in the same place, turned the same way, has already shaken at this age. */
+	private static boolean firstAt(PhysicsRagdoll ragdoll, double time, Quaternionf rotation, Vector3f at) {
+		Counted counted = COUNTED.computeIfAbsent(ragdoll, r -> new Counted());
+		if (counted.time != time) {
+			counted.time = time;
+			counted.where.clear();
+		}
+		for (float[] w : counted.where) {
+			if (Math.abs(w[0] * rotation.x + w[1] * rotation.y + w[2] * rotation.z + w[3] * rotation.w) > 0.99999F
+					&& Math.abs(w[4] - at.x) < 1.0E-3F && Math.abs(w[5] - at.y) < 1.0E-3F && Math.abs(w[6] - at.z) < 1.0E-3F) {
+				return false;
+			}
+		}
+		counted.where.add(new float[] {rotation.x, rotation.y, rotation.z, rotation.w, at.x, at.y, at.z});
+		return true;
 	}
 
 	private static double degrees(Quaternionf a, Quaternionf b) {

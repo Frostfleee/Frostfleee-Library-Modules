@@ -379,7 +379,7 @@ public final class BodyHandling {
 	 * setting of the mod that makes it).
 	 */
 	static List<Hint> hints() {
-		if (targetId < 0 || targetTaken || !guideOn(heldId >= 0 ? heldRemote : targetRemote)) {
+		if (targetId < 0 || targetTaken || !guideOn(heldId >= 0 ? heldRemote : targetRemote, targetId)) {
 			return List.of();
 		}
 		boolean holding = heldId >= 0;
@@ -398,9 +398,13 @@ public final class BodyHandling {
 		return hints().size();
 	}
 
-	/** Whether the guide is shown for a body the server runs (that mod's setting) or one this client runs (Ragdoll Deaths'). */
-	private static boolean guideOn(boolean remote) {
-		if (remote) {
+	/**
+	 * Whether the guide is shown: for a living body the server runs, by that mod's setting; for a dead body, by Ragdoll
+	 * Deaths' setting when it is here (corpses follow only its settings, owner 2026-12-01), wherever the body runs.
+	 */
+	private static boolean guideOn(boolean remote, int entityId) {
+		RemoteRagdolls.Remote body = remote ? RemoteRagdolls.of(entityId) : null;
+		if (remote && (body == null || body.living || !ConfigStore.enabled())) {
 			try {
 				return serverGuide.getAsBoolean();
 			} catch (RuntimeException e) {

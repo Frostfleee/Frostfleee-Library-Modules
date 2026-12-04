@@ -343,6 +343,7 @@ The first version of the library. Everything in sections 1 to 21 is the client d
 
 - [ ] The library is never shipped on its own (each mod carries it inside); Mod Menu lists it under Ragdoll Deaths and under Ragdoll Stuff, not as a mod of its own
 - [ ] On a dedicated server (NeoForge, Forge, Fabric): the library loads without errors on the server side
+- [ ] See Ragdoll Deaths' TESTING.md, "New in 1.2.2" (section 22): with Ragdoll Stuff, the corpses follow Ragdoll Deaths' settings: knees and elbows with no gap at the waist, skeletons coming apart, strengths, lifetime, a dedicated server's own `config/ragdolldeaths.json`. Unit tests: `RigKneesTest`, `CarryOverTest`
 - [ ] See Ragdoll Deaths' TESTING.md, "New in 1.2.2": lying bodies thrown by TNT and wind charges, pushed by pistons and carried by currents; legs that never pass through each other; an elytra's wings that stop at walls; and the body interactions (hold from as far as the reach goes, the scroll wheel, push while holding, the arm swing, the outline in third person, the guide)
 
 ## Reporting

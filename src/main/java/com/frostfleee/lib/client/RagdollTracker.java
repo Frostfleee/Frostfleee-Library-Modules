@@ -90,7 +90,13 @@ public final class RagdollTracker {
 		}
 		ActiveRagdoll ragdoll = active.get(entity.getId());
 		if (ragdoll == null || ragdoll.entity != entity) {
-			return false;
+			// The server removes a dead mob this client never drew dead and never ticked dying: the client was frozen for a
+			// second or more (a lag spike) and hears of the death and the removal together. It gets its body now, where it
+			// stands. In the library gate's Fabric 1.21.8 game of 2026-12-02 fourteen mobs killed together vanished so.
+			ragdoll = entity.deathTime == 0 && dead(entity) ? captureAtRemoval(entity) : null;
+			if (ragdoll == null) {
+				return false;
+			}
 		}
 		RagdollConfig config = ConfigStore.get();
 		// A physics body always outlives the entity; an animated one only when its animation is not over yet.
@@ -98,6 +104,27 @@ public final class RagdollTracker {
 			ragdoll.keepAsGhost();
 		}
 		return true;
+	}
+
+	/** How many bodies were made as the server removed a mob this client never drew dead (for the self-test). */
+	static int bodiesAtRemoval;
+
+	@SuppressWarnings({"rawtypes", "unchecked"})
+	private ActiveRagdoll captureAtRemoval(LivingEntity entity) {
+		EntityRenderer renderer = Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(entity);
+		if (!(renderer instanceof LivingEntityRenderer)) {
+			return null;
+		}
+		try {
+			ActiveRagdoll ragdoll = capture(renderer, entity);
+			if (ragdoll != null) {
+				bodiesAtRemoval++;
+			}
+			return ragdoll;
+		} catch (RuntimeException e) {
+			RagdollClient.LOGGER.warn("[physics] no body for a {} removed before it was drawn dead", EntityFilter.idOf(entity.getType()), e);
+			return null;
+		}
 	}
 
 	public void onUnload(Entity entity) {
@@ -218,6 +245,34 @@ public final class RagdollTracker {
 			span = Math.max(span, Math.sqrt((b.x - torso.x) * (b.x - torso.x) + (b.y - torso.y) * (b.y - torso.y) + (b.z - torso.z) * (b.z - torso.z)));
 		}
 		return span;
+	}
+
+	/**
+	 * For self-tests: the widest gap at any joint of this entity's physics body, in blocks, and where, as "0.040 at
+	 * body-body/right_leg"; null if it has no built body. On a body the server runs, this client's parts are placed where
+	 * the server says, and a joint pulled apart here is a part drawn away from the part it hangs from (a gap at the waist).
+	 */
+	public String worstJointGap(LivingEntity entity) {
+		ActiveRagdoll ragdoll = find(entity);
+		PhysicsRagdoll physics = ragdoll == null ? null : ragdoll.physics();
+		if (physics == null || !physics.built() || physics.island == null) {
+			return null;
+		}
+		double worst = 0.0;
+		String where = "none";
+		java.util.List<com.frostfleee.lib.physics.Body> parts = java.util.Arrays.asList(physics.bodies);
+		for (var joint : physics.island.joints) {
+			if (joint.broken) {
+				// Let go on purpose (a skeleton's bones): its parts are meant to be apart.
+				continue;
+			}
+			double gap = joint.separation();
+			if (gap > worst) {
+				worst = gap;
+				where = RigDump.keyOf(physics, parts.indexOf(joint.a)) + "-" + RigDump.keyOf(physics, parts.indexOf(joint.b));
+			}
+		}
+		return String.format(java.util.Locale.ROOT, "%.3f at %s%s", worst, where, physics.remote != null ? " (following the server)" : "");
 	}
 
 	/** Where a dead entity's physics body has its head on the frame being drawn, or null if it has none. */

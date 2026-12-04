@@ -11,4 +11,17 @@ public final class WorldCompat {
 	public static int minY(Level level) {
 		return level.getMinBuildHeight();
 	}
+
+	/** The same as the client's Mobs, for the server's corpses (Mobs also names client classes, which a server lacks). */
+	public static boolean isSnowGolem(net.minecraft.world.entity.Entity entity) {
+		return entity instanceof net.minecraft.world.entity.animal.SnowGolem;
+	}
+
+	public static boolean snowGolemHasPumpkin(net.minecraft.world.entity.Entity entity) {
+		return entity instanceof net.minecraft.world.entity.animal.SnowGolem golem && golem.hasPumpkin();
+	}
+
+	public static boolean isSkeleton(net.minecraft.world.entity.Entity entity) {
+		return entity instanceof net.minecraft.world.entity.monster.AbstractSkeleton;
+	}
 }

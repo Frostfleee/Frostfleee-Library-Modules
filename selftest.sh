@@ -77,9 +77,20 @@ else
 	for attempt in 1 2 3 4; do
 		timeout 1500 ./gradlew -p "$dir" runClient -Pselftest "${extra[@]}" "$@" > "$log" 2>&1
 		rc=$?
-		grep -aqE "stale outputs|Unable to delete|being used by another process|Cannot snapshot|unreadable" "$log" || break
-		rm -rf "$dir/build/classes" "$dir/build/resources" 2> /dev/null
-		sleep 5
+		if grep -aqE "stale outputs|Unable to delete|being used by another process|Cannot snapshot|unreadable" "$log"; then
+			rm -rf "$dir/build/classes" "$dir/build/resources" 2> /dev/null
+			sleep 5
+			continue
+		fi
+		# This computer's network can drop for a moment (2026-12-03 10:10: no DNS, and NeoForge's build could not fetch
+		# Minecraft's version manifest, which it reads on every run). When that stopped the build before the game started
+		# (no line from the game's own threads), wait and try again; a game that started is never run twice.
+		if ! grep -aq "\[main/" "$log" && grep -aqE "UnresolvedAddressException|UnknownHostException|java\.net\.ConnectException|Could not resolve host" "$log"; then
+			echo "network down while setting up the game (attempt $attempt): trying again in 30 s"
+			sleep 30
+			continue
+		fi
+		break
 	done
 fi
 # Gradle can still be writing the game's last lines into the log when it hands control back (once, 2026-11-28, the

@@ -41,6 +41,8 @@ public final class RagdollClient {
 			settingsScreen = settings;
 		}
 		ConfigStore.enable(configDirectory);
+		// The corpses a server in this game runs (Ragdoll Stuff, single player) follow these same live settings.
+		com.frostfleee.lib.core.DeathSettings.follow(ConfigStore::get);
 	}
 
 	/** Called when the client switches to another level, or leaves one. */

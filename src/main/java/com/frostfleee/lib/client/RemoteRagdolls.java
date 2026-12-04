@@ -37,6 +37,16 @@ public final class RemoteRagdolls {
 			this.latest = pose;
 		}
 
+		/** Whether the server's body has knees and elbows: its arms and legs in two parts each (see LimbSplitter). */
+		public boolean bends() {
+			for (String key : keys) {
+				if (key.endsWith(LimbSplitter.LOWER)) {
+					return true;
+				}
+			}
+			return false;
+		}
+
 		/** Where the server's torso is now, or null. */
 		public net.minecraft.world.phys.Vec3 torso() {
 			return latest.length < 3 ? null : new net.minecraft.world.phys.Vec3(latest[0], latest[1], latest[2]);

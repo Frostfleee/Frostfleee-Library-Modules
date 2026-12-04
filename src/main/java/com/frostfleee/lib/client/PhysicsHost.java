@@ -65,10 +65,22 @@ final class PhysicsHost {
 		}
 	}
 
-	/** A body this client built on its own, for a mob whose body the server now says it runs: it follows the server's. */
+	/**
+	 * A body this client built on its own, for a mob whose body the server now says it runs: it follows the server's.
+	 * Built with other parts than the server's (knees and elbows on one side only), it is built again on the next frame
+	 * to match, as a part cannot follow one of another shape.
+	 */
 	void attachRemote(RemoteRagdolls.Remote remote) {
-		for (PhysicsRagdoll ragdoll : ragdolls) {
+		for (PhysicsRagdoll ragdoll : List.copyOf(ragdolls)) {
 			if (ragdoll.remote == null && ragdoll.built() && !ragdoll.failed && ragdoll.entity.getId() == remote.entityId) {
+				if (ragdoll.bends() != remote.bends()) {
+					remove(ragdoll);
+					ragdoll.unbuild();
+					if (DEBUG || SelfTest.ANY) {
+						RagdollClient.LOGGER.info("[physics] {} is built again to match the server's body (knees and elbows {})", EntityFilter.idOf(ragdoll.entity.getType()), remote.bends());
+					}
+					continue;
+				}
 				world.remove(ragdoll.island);
 				ragdoll.follow(remote);
 			}

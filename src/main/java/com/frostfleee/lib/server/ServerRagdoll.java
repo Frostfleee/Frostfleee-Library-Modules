@@ -18,6 +18,8 @@ public final class ServerRagdoll {
 	public final boolean living;
 	/** The model part each body moves (see {@code Rig.Part#key}), the same names a client's own body uses. */
 	public final String[] keys;
+	/** What each part is (head, body, arm, leg...), from the rig. */
+	public final com.frostfleee.lib.core.JointRole[] roles;
 	public final Body[] bodies;
 	public final Joint[] joints;
 	final Island island;
@@ -25,19 +27,26 @@ public final class ServerRagdoll {
 	public int age;
 	/** Ticks in a row its torso has lain still. */
 	public int stillTicks;
+	/** Ticks in a row some part has been in lava (0 when none is). */
+	public int lavaTicks;
 	public boolean ended;
 	/** Set by the owner: the body is held by a player, at this point (see {@link ServerRagdolls#hold}). */
 	public net.minecraft.world.entity.player.Player holder;
 	public int heldBody;
 	public double holdDistance;
+	/** A corpse's fall reflexes and the twitches after it lands (Ragdoll Deaths' Reflexes and Leg Kicks), or null. */
+	public com.frostfleee.lib.client.Reflexes reflexes;
+	/** A corpse that comes apart its own way (a skeleton, a snow golem, a blaze), or null; see CorpseSpecials. */
+	public CorpseSpecials special;
 	/** Whatever the mod that made the body wants to keep on it. */
 	public Object user;
 
-	ServerRagdoll(LivingEntity entity, boolean living, String[] keys, Body[] bodies, Joint[] joints, Island island) {
+	ServerRagdoll(LivingEntity entity, boolean living, String[] keys, com.frostfleee.lib.core.JointRole[] roles, Body[] bodies, Joint[] joints, Island island) {
 		this.entity = entity;
 		this.entityId = entity.getId();
 		this.living = living;
 		this.keys = keys;
+		this.roles = roles;
 		this.bodies = bodies;
 		this.joints = joints;
 		this.island = island;

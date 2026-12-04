@@ -18,7 +18,7 @@ import org.joml.Vector3d;
  * <p>A reflex pulls a joint like a soft spring whose strength has a ceiling tied to the limb's own weight, so it can
  * throw an arm out but can never hold the body up or push it along the ground: physics always wins.
  */
-final class Reflexes {
+public final class Reflexes {
 	/** The pull as a spring, in hertz, and how damped it is. Soft: a reflex, not a servo. */
 	private static final double HERTZ = 5.0;
 	private static final double DAMPING = 1.0;
@@ -37,7 +37,7 @@ final class Reflexes {
 	 * @param rest the part's angles in the model's rest pose
 	 * @param weightTorque the torque the limb's own weight puts on the joint when it is held out level
 	 */
-	record Fibre(Joint joint, JointRole role, Side side, boolean hinge, boolean nested, float[] rest, double weightTorque) {
+	public record Fibre(Joint joint, JointRole role, Side side, boolean hinge, boolean nested, float[] rest, double weightTorque) {
 	}
 
 	private final List<Fibre> fibres;
@@ -53,7 +53,7 @@ final class Reflexes {
 	private final Quaterniond scratch = new Quaterniond();
 	private final Vector3d axis = new Vector3d();
 
-	Reflexes(List<Fibre> fibres, float[] torsoRest, long seed) {
+	public Reflexes(List<Fibre> fibres, float[] torsoRest, long seed) {
 		this.fibres = fibres;
 		this.torsoRest = torsoRest;
 		this.random = new Random(seed);
@@ -62,8 +62,18 @@ final class Reflexes {
 	}
 
 	/** The torque a limb's weight puts on its joint when held level: mass × gravity × how far out its middle is. */
-	static double weightTorque(double mass, double lever) {
+	public static double weightTorque(double mass, double lever) {
 		return mass * GRAVITY * lever;
+	}
+
+	/** The joints with a reflex, for the rig dump. */
+	public List<Fibre> fibres() {
+		return fibres;
+	}
+
+	/** The torso's angles in the model's rest pose, for the rig dump. */
+	public float[] torsoRest() {
+		return torsoRest;
 	}
 
 	/** Whether this body has stopped moving on its own for good. */
@@ -77,10 +87,14 @@ final class Reflexes {
 	 * @param ageTicks ticks since the mob died
 	 */
 	void update(PhysicsRagdoll ragdoll, double ageTicks, RagdollConfig config) {
+		update(ragdoll.bodies[ragdoll.torso], ageTicks, config);
+	}
+
+	/** The same, for a body whose torso is this (a corpse the server runs; see the server's ServerRagdolls). */
+	public void update(Body torso, double ageTicks, RagdollConfig config) {
 		if (done) {
 			return;
 		}
-		Body torso = ragdoll.bodies[ragdoll.torso];
 		int tick = (int) ageTicks;
 
 		// Which way the torso is going over. In model space up is -Y and the front is -Z.

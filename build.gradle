@@ -134,6 +134,10 @@ loom {
 			if (project.hasProperty('dumpRigs')) {
 				vmArg "-Dfrostfleeelib.dumprigs=${project.dumpRigs}"
 			}
+			// -PdumpKnees with it: measured with Knees and Elbows on, as <mob>#knees rigs.
+			if (project.hasProperty('dumpKnees')) {
+				vmArg '-Dfrostfleeelib.dumpknees=true'
+			}
 			if (project.hasProperty('quiltRun')) {
 				// Quilt reads its own names for Loom's development flags; without them it loads no mods from the classpath.
 				vmArg '-Dloader.development=true'

@@ -264,6 +264,28 @@ public final class Joint {
 		return Math.atan2(cx * axis.x + cy * axis.y + cz * axis.z, ra.x * rb.x + ra.y * rb.y + ra.z * rb.z);
 	}
 
+	/**
+	 * A hinge's angle measured from the middle of the range it may not reach, so that a limb folded past half a turn
+	 * still reads as past the stop it went over, not the other one: a knee's range is 0 to 89 degrees, and one folded to
+	 * 200 degrees is 111 past its stop, not 160 short of straight.
+	 */
+	static double unwrap(double angle, double lo, double hi) {
+		double mid = hi + (2.0 * Math.PI - (hi - lo)) / 2.0;
+		while (angle >= mid) {
+			angle -= 2.0 * Math.PI;
+		}
+		while (angle < mid - 2.0 * Math.PI) {
+			angle += 2.0 * Math.PI;
+		}
+		return angle;
+	}
+
+	/** How far a hinge is past its nearer stop, in radians (positive past either). For tests and debugging: it allocates. */
+	public double pastStop() {
+		double angle = unwrap(hingeAngle(), lo, hi);
+		return Math.max(0.0, Math.max(lo - angle, angle - hi));
+	}
+
 	/** How far the child has swung from its rest direction. For tests and debugging: it allocates. */
 	public double swingAngle() {
 		V3 ta = new V3().set(tax, tay, taz).rotate(a.qx, a.qy, a.qz, a.qw);

@@ -35,6 +35,21 @@ public final class RigBook {
 		return rig != null ? rig : all.get(id);
 	}
 
+	/**
+	 * The measured rig, with knees and elbows (two parts to each arm and leg, hinged) when asked for and the mob has
+	 * them, else the plain one.
+	 */
+	public static Rig find(String id, boolean baby, boolean knees) {
+		if (knees) {
+			String measured = id.equals("minecraft:player") ? (all().containsKey("minecraft:mannequin#knees") ? "minecraft:mannequin" : "minecraft:zombie") : id;
+			Rig rig = find(measured + "#knees", baby);
+			if (rig != null) {
+				return rig;
+			}
+		}
+		return find(id, baby);
+	}
+
 	public static Map<String, Rig> all() {
 		Map<String, Rig> loaded = rigs;
 		if (loaded == null) {

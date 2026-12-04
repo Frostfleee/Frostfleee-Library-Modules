@@ -29,7 +29,7 @@ import org.joml.Vector3d;
  * tick in the air, almost half on the ground) that the same launch speed under real physics would send a body
  * several times as far. It is read as a strength instead, and strength grows the throw gently.
  */
-final class DeathBlow {
+public final class DeathBlow {
 	/** The server's sideways push for a plain hit, in blocks per tick. */
 	private static final double PLAIN_KNOCKBACK = 0.4;
 	/** Speed given to the struck part's neighbours by a plain melee hit, blocks per second. */
@@ -64,10 +64,12 @@ final class DeathBlow {
 	}
 
 	/**
+	 * Also used by the server for its corpses (see {@code com.frostfleee.lib.server.Corpses}): nothing here is client-only.
+	 *
 	 * @param roles what each body is (head, body, arm, leg), in the same order as the bodies
 	 * @return a few words for the debug log
 	 */
-	static String apply(LivingEntity entity, Body[] bodies, Joint[] joints, JointRole[] roles, RagdollConfig config) {
+	public static String apply(LivingEntity entity, Body[] bodies, Joint[] joints, JointRole[] roles, RagdollConfig config) {
 		String blow = blow(entity, bodies, joints, roles, config);
 		String flop = flop(entity, bodies, roles, new Random(entity.getUUID().getMostSignificantBits() ^ entity.getId()));
 		return flop.isEmpty() ? blow : blow + "; " + flop;
@@ -133,7 +135,7 @@ final class DeathBlow {
 	 * about one for a plain hit, more for Knockback, a sprint hit or Punch, and three for an explosion or a mace.
 	 * Read right after {@link #apply}; everything here runs on the client thread.
 	 */
-	static double lastStrength;
+	public static double lastStrength;
 
 	private static String blow(LivingEntity entity, Body[] bodies, Joint[] joints, JointRole[] roles, RagdollConfig config) {
 		lastStrength = 0.0;

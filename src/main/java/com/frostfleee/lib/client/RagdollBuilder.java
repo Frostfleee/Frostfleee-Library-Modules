@@ -75,6 +75,11 @@ final class RagdollBuilder {
 		// Top-level parts that are not bodies themselves ride on the torso; anything inside them follows them.
 		List<String[]> riders = new ArrayList<>();
 		shellModel = ragdoll.entity instanceof net.minecraft.world.entity.monster.Shulker;
+		// A body the server runs is drawn from the server's parts: its limbs bend here exactly when the server's do,
+		// whatever this client's Knees and Elbows says. Built with knees against a server body without them, each upper
+		// half was put where the server's whole limb is, a quarter of a limb too low: a gap at the waist (2026-12-01).
+		RemoteRagdolls.Remote remote = RemoteRagdolls.of(ragdoll.entity.getId());
+		knees = remote != null && !remote.ended() ? remote.bends() : ConfigStore.get().kneesAndElbows;
 		vanillaRoot = EmfCompat.vanillaRoot(root);
 		collect(root, root, new String[0], rootMatrix, null, true, pieces, riders);
 		Piece torso = null;
@@ -167,7 +172,7 @@ final class RagdollBuilder {
 		ragdoll.roles = roles;
 		ragdoll.blow = DeathBlow.apply(entity, bodies, allJoints, roles, ConfigStore.get());
 		ragdoll.bodies = bodies;
-		if (Blood.active(ragdoll, ConfigStore.get())) {
+		if (!ragdoll.rebuilt && Blood.active(ragdoll, ConfigStore.get())) {
 			Blood.blow(ragdoll, DeathBlow.lastStrength);
 		}
 		ragdoll.reflexes = reflexes(root, pieces, jointArray, entity);
@@ -307,7 +312,7 @@ final class RagdollBuilder {
 			boolean foldedArms = role == JointRole.ARM && JointNames.sideOf(JointNames.tokens(name)) == com.frostfleee.lib.core.JointPose.Side.CENTER
 					&& Math.abs(Rest.of(part).x()) < 0.01F;
 			if (role != null && simulated(role) && !foldedArms && shown && allowedIn(container, role)) {
-				boolean bends = ConfigStore.get().kneesAndElbows && container == null && (role == JointRole.ARM || role == JointRole.LEG) && vanillaRoot == null;
+				boolean bends = knees && container == null && (role == JointRole.ARM || role == JointRole.LEG) && vanillaRoot == null;
 				float plane = bends ? LimbSplitter.planeOf(part) : Float.NaN;
 				LimbSplitter.Split split = Float.isNaN(plane) ? null : LimbSplitter.split(root, part, plane, role == JointRole.LEG);
 				piece = measure(childPath, part, vanilla != null ? vanilla : split == null ? part : split.upper(), role, matrix, Rest.of(part));
@@ -349,6 +354,9 @@ final class RagdollBuilder {
 		}
 		return part;
 	}
+
+	/** Whether the body being built gets knees and elbows. Building runs on one thread. */
+	private static boolean knees;
 
 	/** Whether the model being built is a shulker's. Building runs on one thread. */
 	private static boolean shellModel;

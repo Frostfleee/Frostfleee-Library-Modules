@@ -30,7 +30,7 @@ final class ActiveRagdoll {
 	/** How fast a body leaning on a wall settles back down once nothing holds it up, in radians per tick. */
 	private static final double CONTACT_RELEASE = 0.15;
 	/** A body in lava with Sink in Lava on is gone this long after it fell in: it has gone under by then. */
-	private static final int LAVA_GONE_TICKS = FluidForces.LAVA_SINK_TICKS + 40;
+	private static final int LAVA_GONE_TICKS = com.frostfleee.lib.core.DeathFluids.LAVA_GONE_TICKS;
 
 	final LivingEntity entity;
 	DeathProfile profile;

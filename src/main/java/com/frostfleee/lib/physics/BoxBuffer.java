@@ -45,4 +45,39 @@ public final class BoxBuffer {
 		data[at + 7] = restitution;
 		count++;
 	}
+
+	/**
+	 * Joins boxes stacked straight on top of each other (the same X and Z extent, the same surface, one's top the
+	 * other's bottom) into one tall box: a wall of blocks becomes a few tall slabs. The seam between two blocks of a
+	 * wall is not a real edge, but a part pressed into the wall there was pushed by the upper block's bottom edge, down
+	 * and away: the head of a zombie in a bubble column one block wide was held under the water by it (2026-12-03).
+	 */
+	public void joinStacks() {
+		// The blocks are collected a layer at a time from the bottom (see BlockColliders), so the box on top of one comes
+		// after it: one pass forward finds the whole stack. A joined box is marked (its top below its bottom) and dropped.
+		for (int i = 0; i < count; i++) {
+			int a = i * STRIDE;
+			if (data[a + 4] < data[a + 1]) {
+				continue;
+			}
+			for (int j = i + 1; j < count; j++) {
+				int b = j * STRIDE;
+				if (data[b + 1] == data[a + 4] && data[b + 4] >= data[b + 1] && data[b] == data[a] && data[b + 3] == data[a + 3] && data[b + 2] == data[a + 2]
+						&& data[b + 5] == data[a + 5] && data[b + 6] == data[a + 6] && data[b + 7] == data[a + 7]) {
+					data[a + 4] = data[b + 4];
+					data[b + 4] = data[b + 1] - 1.0;
+				}
+			}
+		}
+		int kept = 0;
+		for (int i = 0; i < count; i++) {
+			if (data[i * STRIDE + 4] >= data[i * STRIDE + 1]) {
+				if (kept != i) {
+					System.arraycopy(data, i * STRIDE, data, kept * STRIDE, STRIDE);
+				}
+				kept++;
+			}
+		}
+		count = kept;
+	}
 }

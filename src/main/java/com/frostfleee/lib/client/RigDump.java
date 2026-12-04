@@ -28,6 +28,12 @@ import net.minecraft.world.entity.LivingEntity;
 public final class RigDump {
 	public static final String TARGET = System.getProperty("frostfleeelib.dumprigs");
 	public static final boolean ENABLED = TARGET != null;
+	/**
+	 * With {@code -Dfrostfleeelib.dumpknees=true}: measured with Knees and Elbows on, as {@code <mob>#knees} rigs (only those
+	 * whose limbs bend), which the server builds a corpse from when Ragdoll Deaths' Knees and Elbows is on.
+	 */
+	public static final boolean KNEES = Boolean.getBoolean("frostfleeelib.dumpknees");
+	private static com.frostfleee.lib.core.RagdollConfig before;
 
 	private static final int TICKS_PER_MOB = 12;
 	private static final java.util.Set<String> SKIPPED = java.util.Set.of("minecraft:player", "minecraft:ender_dragon", "minecraft:wither",
@@ -51,7 +57,7 @@ public final class RigDump {
 			return;
 		}
 		LivingEntity entity = ragdoll.entity;
-		String id = EntityFilter.idOf(entity.getType()) + (entity.isBaby() ? "#baby" : "");
+		String id = EntityFilter.idOf(entity.getType()) + (KNEES ? "#knees" : "") + (entity.isBaby() ? "#baby" : "");
 		if (!id.equals(current) || rigs.containsKey(id)) {
 			return;
 		}
@@ -79,7 +85,24 @@ public final class RigDump {
 		}
 		// The standing size: a dying player or mannequin has a box of only 0.2 blocks (the server scales rigs by width).
 		var size = entity.getDimensions(net.minecraft.world.entity.Pose.STANDING);
-		rigs.put(id, new Rig(id, size.width(), size.height(), parts, links.toArray(Rig.Link[]::new)));
+		// The reflexes: which joints move on their own while the body falls, and from what rest pose (the server's corpses
+		// get the same ones; it has no models to read them from).
+		Rig.Reflex[] reflexes = null;
+		double[] torsoRest = null;
+		if (ragdoll.reflexes != null) {
+			List<Rig.Reflex> found = new ArrayList<>();
+			java.util.List<Joint> joints = java.util.Arrays.asList(ragdoll.island.joints);
+			for (Reflexes.Fibre f : ragdoll.reflexes.fibres()) {
+				int link = joints.indexOf(f.joint());
+				if (link >= 0) {
+					found.add(new Rig.Reflex(link, f.role().name(), f.side().name(), f.hinge(), f.nested(), new double[] {f.rest()[0], f.rest()[1], f.rest()[2]}));
+				}
+			}
+			float[] rest = ragdoll.reflexes.torsoRest();
+			reflexes = found.toArray(Rig.Reflex[]::new);
+			torsoRest = new double[] {rest[0], rest[1], rest[2]};
+		}
+		rigs.put(id, new Rig(id, size.width(), size.height(), parts, links.toArray(Rig.Link[]::new), reflexes, torsoRest));
 		RagdollClient.LOGGER.info("RIGDUMP {} parts {} joints {}", id, parts.length, links.size());
 	}
 
@@ -126,6 +149,12 @@ public final class RigDump {
 		if (!prepared) {
 			prepared = true;
 			startedAt = ticks + 60;
+			if (KNEES) {
+				before = ConfigStore.get().copy();
+				com.frostfleee.lib.core.RagdollConfig knees = before.copy();
+				knees.kneesAndElbows = true;
+				ConfigStore.save(knees);
+			}
 			queue = new ArrayList<>();
 			for (EntityType<?> type : BuiltInRegistries.ENTITY_TYPE) {
 				String id = BuiltInRegistries.ENTITY_TYPE.getKey(type).toString();
@@ -150,7 +179,7 @@ public final class RigDump {
 		String id = queue.get(mob / 2);
 		boolean baby = mob % 2 == 1;
 		if (at == 0) {
-			current = id + (baby ? "#baby" : "");
+			current = id + (KNEES ? "#knees" : "") + (baby ? "#baby" : "");
 			// Summoned in front of the camera, facing it, with no AI: standing still in the pose it is drawn in.
 			String nbt = "{NoAI:1b,Silent:1b,Rotation:[180f,0f]" + (baby ? ",IsBaby:1b,Age:-24000" : "") + "}";
 			run(server, "kill @e[type=!minecraft:player]", "summon " + id + " 0 200 4 " + nbt);
@@ -171,8 +200,15 @@ public final class RigDump {
 
 	private static void write() {
 		// A baby that is drawn with the adult's model gives the adult's rig again, smaller: keep only babies of their own.
+		if (before != null) {
+			ConfigStore.save(before);
+		}
 		List<Rig> out = new ArrayList<>();
 		for (Rig rig : rigs.values()) {
+			if (KNEES && !bends(rig)) {
+				// Its limbs do not bend: the rig without knees is the same.
+				continue;
+			}
 			if (rig.id().endsWith("#baby")) {
 				Rig adult = rigs.get(rig.id().substring(0, rig.id().length() - 5));
 				if (adult != null && sameShape(adult, rig)) {
@@ -189,6 +225,15 @@ public final class RigDump {
 		} catch (java.io.IOException e) {
 			RagdollClient.LOGGER.error("RIGDUMP could not write {}", TARGET, e);
 		}
+	}
+
+	private static boolean bends(Rig rig) {
+		for (Rig.Part part : rig.parts()) {
+			if (part.key().endsWith(LimbSplitter.LOWER)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static boolean sameShape(Rig adult, Rig baby) {

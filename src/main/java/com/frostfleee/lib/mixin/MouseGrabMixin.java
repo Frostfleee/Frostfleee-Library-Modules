@@ -10,7 +10,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /**
  * A test game never takes the mouse. Its window is hidden (test-window-guard.ps1), but the game can still think it has
  * the focus, and grabbing the mouse then put the cursor in the middle of the screen and held it inside the hidden
- * window while the owner was using the computer. The tests press their keys and buttons themselves.
+ * window while someone was using the computer. The tests press their keys and buttons themselves.
  */
 @Mixin(MouseHandler.class)
 abstract class MouseGrabMixin {

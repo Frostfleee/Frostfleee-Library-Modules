@@ -196,6 +196,7 @@ public final class SelfTest {
 			case 60 -> {
 				run(server, "gamerule doMobLoot false", "gamerule mob_drops false", "time set noon", "weather clear", "difficulty easy", "gamemode creative @a");
 				run(server, "execute at @p positioned ~ 200 ~ rotated ~ 0 run fill ^-16 ^ ^-2 ^16 ^ ^30 minecraft:stone",
+						"execute at @p positioned ~ 201 ~ rotated ~ 0 run fill ^-16 ^ ^-2 ^16 ^10 ^30 minecraft:air",
 						"execute as @p at @p run tp @s ~ 201 ~ ~ 25");
 				// Rows of a horse and a wolf side by side, 2.5 blocks apart as in the self-test's rows of mobs.
 				for (int row = 0; row < 6; row++) {
@@ -254,6 +255,13 @@ public final class SelfTest {
 	/** Where the scene's piston was placed (x, y, z), and what the piston did each tick, for the log when it pushes short. */
 	private static int[] pistonPlaced;
 	private static boolean hitchPushed;
+	/**
+	 * A zombie killed while this client is frozen for 1.5 seconds: the server kills it and, 20 ticks later, removes it
+	 * before this client draws it dead. In the library gate's Fabric 1.21.8 game of 2026-12-02 19:19 a busy client met
+	 * fourteen mobs that way, and none got a body.
+	 */
+	private static int stallId = -1;
+	private static boolean stallBody;
 	private static final StringBuilder PISTON_TRACE = new StringBuilder();
 
 	/** Each tick after the piston is powered: its block and the block in front (moving, and how far), and the body's nearest part. */
@@ -432,7 +440,13 @@ public final class SelfTest {
 			minecraft.player.setPos(reachX, reachY, reachZ);
 			minecraft.player.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);
 			var t = handled.bodies[handled.torso];
-			face(minecraft, t.x, t.y, t.z);
+			if (inWorld <= 706) {
+				// Until it is taken hold of: at its torso, where no limb is in the way (torsoAim).
+				double[] aim = torsoAim(minecraft, handled);
+				face(minecraft, aim[0], aim[1], aim[2]);
+			} else {
+				face(minecraft, t.x, t.y, t.z);
+			}
 		}
 		if (reachTest && inWorld >= 750 && inWorld < 770 && guideOffRows < 0 && handled != null && BodyHandling.target() == handled.entity.getId()) {
 			// The pushed body is looked at: the guide with its
@@ -466,8 +480,11 @@ public final class SelfTest {
 				run(server, "gamerule doMobLoot false", "gamerule mob_drops false", "gamerule doTileDrops false", "gamerule block_drops false", "time set noon", "weather clear", "difficulty easy",
 						"gamemode creative @a");
 				// A stone stage up in the sky, the player standing on it looking at it, so every world gives the same scene
-				// (a world can put the player in a forest, on an iceberg or by water, with its land still loading).
+				// (a world can put the player in a forest, on an iceberg or by water, with its land still loading). The air above
+				// it is cleared: a world that put the player on a mountain at y 184 (the Ragdoll Deaths gate's NeoForge 1.21.11
+				// game of 2026-12-03) had rock through the stage, and the enderman, stuck in it, teleported away before the kill.
 				run(server, "execute at @p positioned ~ 200 ~ rotated ~ 0 run fill ^-10 ^ ^-2 ^10 ^ ^14 minecraft:stone",
+						"execute at @p positioned ~ 201 ~ rotated ~ 0 run fill ^-12 ^ ^-3 ^12 ^12 ^20 minecraft:air",
 						"execute as @p at @p run tp @s ~ 201 ~ ~ 25");
 				for (int i = 0; i < MOBS.length; i++) {
 					String[] mob = MOBS[i].split("[{]", 2);
@@ -477,6 +494,12 @@ public final class SelfTest {
 					// kill, was let go before the walk.
 					if (mob[0].equals("cow")) {
 						nbt = "{NoAI:1b,Tags:[\"walk\"]}";
+					}
+					// The skeleton that must come apart where it lands dies with the cow, for the same reason: in the Ragdoll
+					// Deaths gate's NeoForge 26.3 game of 2026-12-02, killed second of the batch, it was let go for time before
+					// it landed.
+					if (mob[0].equals("skeleton")) {
+						nbt = "{NoAI:1b,Tags:[\"land\"]}";
 					}
 					// two rows of eight, 2.5 blocks apart, all on the stage
 					run(server, String.format(java.util.Locale.ROOT, "execute at @p positioned ~ 201 ~ rotated ~ 0 run summon minecraft:%s ^%.1f ^ ^%d %s", mob[0],
@@ -546,8 +569,8 @@ public final class SelfTest {
 				noArrowsOnLiving = StuckArrows.livingDraws == 0;
 				log("arrows drawn on living mobs with the setting off: " + StuckArrows.livingDraws);
 			}
-			case 100 -> run(server, "execute at @p run kill @e[type=!minecraft:player,tag=!vehicle,tag=!walk,distance=..20]");
-			case 102 -> run(server, "kill @e[tag=walk]");
+			case 100 -> run(server, "execute at @p run kill @e[type=!minecraft:player,tag=!vehicle,tag=!walk,tag=!land,distance=..20]");
+			case 102 -> run(server, "kill @e[tag=walk]", "kill @e[tag=land]");
 			// The living mobs by the camera are hurt, to show their wounds (with Blood on).
 			case 105 -> run(server, "execute at @p run damage @e[type=minecraft:cow,distance=..20,limit=1,sort=nearest] 8");
 			// Living mobs of kinds that have a body lying on the stage, close to the camera for the screenshots: a kind's
@@ -796,8 +819,39 @@ public final class SelfTest {
 					// Three zombies in view, far enough apart that a blast at one does not reach another.
 					"execute at @p positioned ~ 231 ~ rotated 0 0 run summon minecraft:zombie ^-8 ^ ^14 {NoAI:1b,Tags:[\"blast\"]}",
 					"execute at @p positioned ~ 231 ~ rotated 0 0 run summon minecraft:zombie ^ ^ ^14 {NoAI:1b,Tags:[\"wind\"]}",
-					"execute at @p positioned ~ 231 ~ rotated 0 0 run summon minecraft:zombie ^8 ^ ^13 {NoAI:1b,Tags:[\"piston\"]}");
-			case 560 -> run(server, "execute at @p run kill @e[type=minecraft:zombie,distance=..20]");
+					"execute at @p positioned ~ 231 ~ rotated 0 0 run summon minecraft:zombie ^8 ^ ^13 {NoAI:1b,Tags:[\"piston\"]}",
+					"execute at @p positioned ~ 231 ~ rotated 0 0 run summon minecraft:zombie ^-3 ^ ^6 {NoAI:1b,Tags:[\"stall\"]}");
+			case 554 -> {
+				// The zombie nearest the player is the one killed in the freeze; the other three stand 13 blocks away or more.
+				double nearest = 9.0;
+				for (net.minecraft.world.entity.Entity entity : minecraft.level.entitiesForRendering()) {
+					if ("minecraft:zombie".equals(EntityFilter.idOf(entity.getType())) && entity.distanceTo(minecraft.player) < nearest) {
+						nearest = entity.distanceTo(minecraft.player);
+						stallId = entity.getId();
+					}
+				}
+				run(server, "kill @e[tag=stall]");
+				try {
+					Thread.sleep(1500);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+				}
+			}
+			case 560 -> run(server, "execute at @p run kill @e[type=minecraft:zombie,tag=!stall,distance=..20]");
+			case 590 -> {
+				String seen = "no such zombie";
+				for (PhysicsRagdoll ragdoll : PhysicsHost.INSTANCE.ragdolls()) {
+					if (ragdoll.entity.getId() == stallId) {
+						stallBody |= ragdoll.built() && !ragdoll.failed;
+						seen = "a physics body, built " + ragdoll.built() + ", failed " + ragdoll.failed;
+					}
+				}
+				if (stallId >= 0 && seen.equals("no such zombie")) {
+					seen = "no body";
+				}
+				log("a zombie killed while the game froze for 1.5 s: " + seen + "; bodies made as the server removed a mob never drawn dead: "
+						+ RagdollTracker.bodiesAtRemoval);
+			}
 			case 600 -> {
 				// Lying still by now: where each body is, then a creeper going off by the first, a wind charge falling on the
 				// second, and the piston pushed into the third.
@@ -861,16 +915,28 @@ public final class SelfTest {
 					var t = handled.bodies[handled.torso];
 					handRestX = t.x;
 					handRestZ = t.z;
-					minecraft.player.setPos(t.x, 231.0, t.z - 2.2);
-					face(minecraft, t.x, t.y, t.z);
+					// 2.2 blocks behind the torso, or, if its limbs hide it from there, 2.2 blocks from it on another side.
+					double[][] around = new double[8][];
+					for (int i = 0; i < 8; i++) {
+						double a = -Math.PI / 2.0 + i * Math.PI / 4.0;
+						around[i] = new double[] {Math.cos(a) * 2.2, Math.sin(a) * 2.2};
+					}
+					double[] stand = torsoStand(minecraft, handled, 231.0, around);
+					minecraft.player.setPos(stand[0], stand[1], stand[2]);
+					log(String.format(java.util.Locale.ROOT, "standing %s the body to hold to see its torso%s", (int) stand[3] == 0 ? "behind" : "at side " + (int) stand[3] + " of",
+							stand[4] > 0.0 ? "" : " (it is hidden from every side)"));
+					double[] aim = torsoAim(minecraft, handled);
+					face(minecraft, aim[0], aim[1], aim[2]);
 				}
 				outlinesBefore = BodyHud.drawn;
 				log("the body to hold: " + (handled == null ? "none" : EntityFilter.idOf(handled.entity.getType())));
 			}
 			case 650 -> {
 				if (handled != null) {
-					var t = handled.bodies[handled.torso];
-					face(minecraft, t.x, t.y, t.z);
+					double[] aim = torsoAim(minecraft, handled);
+					face(minecraft, aim[0], aim[1], aim[2]);
+					log(String.format(java.util.Locale.ROOT, "aiming at the torso of the body to hold, %.2f blocks from its middle%s", aim[3],
+							aim[4] > 0.0 ? "" : " (no point of it in sight past its other parts)"));
 				}
 			}
 			case 652 -> {
@@ -928,11 +994,15 @@ public final class SelfTest {
 				reachUsed = BodyHandling.reach(minecraft.player);
 				if (handled != null) {
 					// About 9.5 blocks above the body, a little to one side: further than the old 8 blocks, within the new reach.
+					// Its torso in sight from there, as at the hold before: one block to another side if its limbs hide it.
 					var t = handled.bodies[handled.torso];
-					reachX = t.x;
-					reachY = t.y + 9.5 - minecraft.player.getEyeHeight();
-					reachZ = t.z - 1.0;
+					double[] stand = torsoStand(minecraft, handled, t.y + 9.5 - minecraft.player.getEyeHeight(),
+							new double[][] {{0.0, -1.0}, {1.0, 0.0}, {-1.0, 0.0}, {0.0, 1.0}, {1.0, -1.0}, {-1.0, -1.0}, {1.0, 1.0}, {-1.0, 1.0}});
+					reachX = stand[0];
+					reachY = stand[1];
+					reachZ = stand[2];
 					reachTest = true;
+					log("hovering above the body to hold at offset " + (int) stand[3] + (stand[4] > 0.0 ? "" : " (its torso hidden from every one)"));
 				}
 				log(String.format(java.util.Locale.ROOT, "reach for mobs now %.1f", reachUsed));
 			}
@@ -1076,7 +1146,7 @@ public final class SelfTest {
 				boolean interactions = reachAimed && reachHeld && guideAimRows == 2 && guideHeldRows == 4 && thirdOutlined && scrolled && pushLetGo && armSwung
 						&& serverSwung && pushedOnward && guideToggles;
 				boolean handling = handAimed && handOutlined && handHeld && handCarried && handDropped && handShoved && interactions;
-				boolean environment = wingsOnGround && blastThrew && windThrew && pistonPushed && hitchPushed && handling;
+				boolean environment = wingsOnGround && blastThrew && windThrew && pistonPushed && hitchPushed && stallBody && handling;
 				boolean extras = riderBody && (mannequinBody || !HAS_MANNEQUINS) && chestBurnt && netheriteKept && swordBurnt && pushMoved && highBodyFell
 						&& arrowsOnBodies && noArrowsOnLiving && arrowsOnLiving && markingsBurnt && kneesFine && playerArrowsBend && playerSleeveBends
 						&& limbsSteady() && boatBody && cartBody && elytraFollows && skeletonLanded && skeletonLoosened && sulfurBlockFollows
@@ -1107,6 +1177,7 @@ public final class SelfTest {
 						+ (screenOpens ? ", settings screen opens" : ", settings screen does NOT open")
 						+ (wingsOnGround ? ", elytra wings a part" : ", elytra wings NOT a part on the ground")
 						+ (hitchPushed ? ", pushed by a piston in a freeze" : ", NOT pushed by a piston in a freeze")
+						+ (stallBody ? ", a body for a mob killed in a freeze" : ", NO body for a mob killed in a freeze")
 						+ (blastThrew && windThrew && pistonPushed ? ", lying bodies thrown by a blast, a wind charge and a piston"
 								: ", lying bodies NOT all moved (blast " + blastThrew + ", wind charge " + windThrew + ", piston " + pistonPushed + ")")
 						+ (handling ? ", a body held, carried and pushed by hand"
@@ -1194,6 +1265,69 @@ public final class SelfTest {
 	}
 
 	/** Turns the player to look at a point. */
+	/**
+	 * A point on the torso of a body that the player's eyes see the torso at, before any other part: the hand checks hold
+	 * the body by its torso. Aimed at the torso's middle, an arm lying across it was held instead (the Ragdoll Deaths gate's
+	 * NeoForge 26.2-26.3 game of 2026-12-03), and a body held by a limb in an odd pose comes round less far (HoldTest).
+	 * {x, y, z, how far from the torso's middle, 1 if the torso is seen there first}.
+	 */
+	private static double[] torsoAim(Minecraft minecraft, PhysicsRagdoll ragdoll) {
+		var eye = minecraft.player.getEyePosition();
+		return torsoAim(eye.x, eye.y, eye.z, ragdoll);
+	}
+
+	/**
+	 * Where the player stands to see the torso before any other part: the first of the given offsets from the torso (x and
+	 * z, at the given eye height above the player's feet y) that has a point of it in sight, or the first offset.
+	 * {x, y, z of the feet, which offset, 1 if the torso is in sight from there}.
+	 */
+	private static double[] torsoStand(Minecraft minecraft, PhysicsRagdoll ragdoll, double feetY, double[][] offsets) {
+		var t = ragdoll.bodies[ragdoll.torso];
+		double eyeHeight = minecraft.player.getEyeHeight();
+		for (int i = 0; i < offsets.length; i++) {
+			double x = t.x + offsets[i][0], z = t.z + offsets[i][1];
+			if (torsoAim(x, feetY + eyeHeight, z, ragdoll)[4] > 0.0) {
+				return new double[] {x, feetY, z, i, 1.0};
+			}
+		}
+		return new double[] {t.x + offsets[0][0], feetY, t.z + offsets[0][1], 0, 0.0};
+	}
+
+	private static double[] torsoAim(double eyeX, double eyeY, double eyeZ, PhysicsRagdoll ragdoll) {
+		var eye = new net.minecraft.world.phys.Vec3(eyeX, eyeY, eyeZ);
+		var t = ragdoll.bodies[ragdoll.torso];
+		double[] steps = {0.0, 0.6, -0.6};
+		for (double a : steps) {
+			for (double b : steps) {
+				for (double c : steps) {
+					double lx = a * t.hx, ly = b * t.hy, lz = c * t.hz;
+					// The point into the world: the torso's rotation applied to it.
+					double cx = t.qy * lz - t.qz * ly, cy = t.qz * lx - t.qx * lz, cz = t.qx * ly - t.qy * lx;
+					double ccx = t.qy * cz - t.qz * cy, ccy = t.qz * cx - t.qx * cz, ccz = t.qx * cy - t.qy * cx;
+					double px = t.x + lx + 2.0 * (t.qw * cx + ccx), py = t.y + ly + 2.0 * (t.qw * cy + ccy), pz = t.z + lz + 2.0 * (t.qw * cz + ccz);
+					double dx = px - eye.x, dy = py - eye.y, dz = pz - eye.z, length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+					dx /= length;
+					dy /= length;
+					dz /= length;
+					double torsoAt = RemoteRagdolls.hit(t, eye.x, eye.y, eye.z, dx, dy, dz);
+					boolean first = torsoAt >= 0.0;
+					for (PhysicsRagdoll other : PhysicsHost.INSTANCE.ragdolls()) {
+						for (int i = 0; first && i < other.bodies.length; i++) {
+							if (other.bodies[i] != t) {
+								double at = RemoteRagdolls.hit(other.bodies[i], eye.x, eye.y, eye.z, dx, dy, dz);
+								first = at < 0.0 || at > torsoAt;
+							}
+						}
+					}
+					if (first) {
+						return new double[] {px, py, pz, Math.sqrt((px - t.x) * (px - t.x) + (py - t.y) * (py - t.y) + (pz - t.z) * (pz - t.z)), 1.0};
+					}
+				}
+			}
+		}
+		return new double[] {t.x, t.y, t.z, 0.0, 0.0};
+	}
+
 	private static void face(Minecraft minecraft, double x, double y, double z) {
 		var eye = minecraft.player.getEyePosition();
 		double dx = x - eye.x, dy = y - eye.y, dz = z - eye.z;

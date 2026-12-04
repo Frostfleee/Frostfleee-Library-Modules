@@ -128,13 +128,15 @@ public final class Pistons {
 		}
 		need = Math.min(need, 1.5);
 		double wanted = need;
-		// In short steps, stopping before any part's middle would enter a block. The block that moved is no obstacle: a
-		// piston's head is a thin plate with a gap behind it, and a part in that gap has to come out through the plate.
+		// In short steps, stopping before any part's middle would enter a block. The block that moved is no obstacle, for
+		// any part: a piston's head is a thin plate with a gap behind it, and a part in that gap has to come out through the
+		// plate. It was once left out only for parts whose middle was in it, and a part 0.02 outside it, whose probe reached
+		// the plate, stopped the whole body before it moved at all (gates of 2026-12-01 and -02: "moved out 0.00").
 		for (double step = Math.min(0.1, need); need > 1.0e-6; need -= step, step = Math.min(0.1, need)) {
 			for (int k = 0; k < bodies.length; k++) {
 				Body b = bodies[k];
 				double x = b.x + dx * step, y = b.y + dy * step, z = b.z + dz * step;
-				if (!pos.equals(BlockPos.containing(b.x, b.y, b.z)) && blocked(level, x, y, z) && !blocked(level, b.x, b.y, b.z)) {
+				if (blocked(level, x, y, z, pos) && !blocked(level, b.x, b.y, b.z, pos)) {
 					trace(String.format(java.util.Locale.ROOT, "missed %s %s: moved out %.2f of %.2f, stopped by part %d at %.2f %.2f %.2f", pos.toShortString(), way,
 							wanted - need, wanted, k, b.x, b.y, b.z));
 					return;
@@ -149,8 +151,26 @@ public final class Pistons {
 		trace(String.format(java.util.Locale.ROOT, "missed %s %s: moved out %.2f", pos.toShortString(), way, wanted));
 	}
 
-	private static boolean blocked(Level level, double x, double y, double z) {
-		return !level.noCollision(new net.minecraft.world.phys.AABB(x - 0.05, y - 0.05, z - 0.05, x + 0.05, y + 0.05, z + 0.05));
+	/** Whether a small box round this point is in a block's shape, the block at {@code ignored} left out. */
+	private static boolean blocked(Level level, double x, double y, double z, BlockPos ignored) {
+		net.minecraft.world.phys.AABB probe = new net.minecraft.world.phys.AABB(x - 0.05, y - 0.05, z - 0.05, x + 0.05, y + 0.05, z + 0.05);
+		BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+		for (int bx = (int) Math.floor(probe.minX); bx <= (int) Math.floor(probe.maxX); bx++) {
+			for (int by = (int) Math.floor(probe.minY); by <= (int) Math.floor(probe.maxY); by++) {
+				for (int bz = (int) Math.floor(probe.minZ); bz <= (int) Math.floor(probe.maxZ); bz++) {
+					if (bx == ignored.getX() && by == ignored.getY() && bz == ignored.getZ()) {
+						continue;
+					}
+					at.set(bx, by, bz);
+					for (net.minecraft.world.phys.AABB box : level.getBlockState(at).getCollisionShape(level, at).toAabbs()) {
+						if (box.move(bx, by, bz).intersects(probe)) {
+							return true;
+						}
+					}
+				}
+			}
+		}
+		return false;
 	}
 
 	private static boolean carry(PistonMovingBlockEntity moving, int x, int y, int z, Body[] bodies) {

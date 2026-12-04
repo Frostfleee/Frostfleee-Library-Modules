@@ -86,27 +86,23 @@ public final class ServerRagdolls {
 			return existing;
 		}
 		String id = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();
-		Rig rig = RigBook.find(id, entity.isBaby());
-		// The standing size, as the rigs are measured: a player (or mannequin) that is dying has a tiny box of 0.2 blocks,
-		// and one that goes limp was read at its full size against that, and its body came out three times too big.
-		var size = entity.getDimensions(net.minecraft.world.entity.Pose.STANDING);
-		double width = size.width(), height = size.height();
+		// A corpse has knees and elbows when Ragdoll Deaths' Knees and Elbows is on (its arms and legs in two hinged parts,
+		// measured as the client builds them); a living ragdoll keeps whole limbs.
+		Rig rig = RigBook.find(id, entity.isBaby(), !living && com.frostfleee.lib.core.DeathSettings.get().kneesAndElbows);
+		double height = entity.getDimensions(net.minecraft.world.entity.Pose.STANDING).height();
 		if (rig == null) {
-			rig = Rig.box(id, width, height);
+			rig = Rig.box(id, entity.getDimensions(net.minecraft.world.entity.Pose.STANDING).width(), height);
 		}
-		double scale = width / rig.width();
-		if (!(scale > 0.01) || scale > 64.0) {
-			scale = 1.0;
-		}
-		double mass = ZOMBIE_MASS * width * width * height / ZOMBIE_VOLUME;
-		Rig.Placed placed = rig.place(entity.getX(), entity.getY(), entity.getZ(), entity.yBodyRot, scale, Math.max(1.0, mass));
+		Rig.Placed placed = place(entity, rig);
 		Vec3 v = entity.getDeltaMovement().scale(20.0);
 		for (Body b : placed.bodies()) {
 			b.velocity(v.x, Math.max(v.y, -40.0), v.z);
 		}
 		String[] keys = new String[rig.parts().length];
+		com.frostfleee.lib.core.JointRole[] roles = new com.frostfleee.lib.core.JointRole[keys.length];
 		for (int i = 0; i < keys.length; i++) {
 			keys[i] = rig.parts()[i].key();
+			roles[i] = role(rig.parts()[i].role(), i);
 		}
 		Body[] bodies = placed.bodies();
 		Joint[] joints = placed.joints();
@@ -121,10 +117,15 @@ public final class ServerRagdolls {
 			joints[joints.length - 1] = wings;
 			keys = java.util.Arrays.copyOf(keys, keys.length + 1);
 			keys[keys.length - 1] = WINGS_KEY;
+			roles = java.util.Arrays.copyOf(roles, roles.length + 1);
+			roles[roles.length - 1] = com.frostfleee.lib.core.JointRole.WING;
 			island = new Island(bodies, joints);
 			island.ignoreOverlaps();
 		}
-		ServerRagdoll ragdoll = new ServerRagdoll(entity, living, keys, bodies, joints, island);
+		ServerRagdoll ragdoll = new ServerRagdoll(entity, living, keys, roles, bodies, joints, island);
+		if (!living) {
+			ragdoll.reflexes = reflexes(rig, placed, entity);
+		}
 		Host host = HOSTS.computeIfAbsent(level, Host::new);
 		host.world.add(ragdoll.island);
 		host.ragdolls.add(ragdoll);
@@ -132,6 +133,138 @@ public final class ServerRagdolls {
 			listener.started(ragdoll);
 		}
 		return ragdoll;
+	}
+
+	/** The rig placed where the entity stands, at its size and weight. */
+	private static Rig.Placed place(LivingEntity entity, Rig rig) {
+		// The standing size, as the rigs are measured: a player (or mannequin) that is dying has a tiny box of 0.2 blocks,
+		// and one that goes limp was read at its full size against that, and its body came out three times too big.
+		var size = entity.getDimensions(net.minecraft.world.entity.Pose.STANDING);
+		double width = size.width(), height = size.height();
+		double scale = width / rig.width();
+		if (!(scale > 0.01) || scale > 64.0) {
+			scale = 1.0;
+		}
+		double mass = ZOMBIE_MASS * width * width * height / ZOMBIE_VOLUME;
+		return rig.place(entity.getX(), entity.getY(), entity.getZ(), entity.yBodyRot, scale, Math.max(1.0, mass));
+	}
+
+	/**
+	 * A corpse's reflexes, as the client gives its own bodies (see the client's RagdollBuilder): the measured joints,
+	 * each with the torque its limb's weight puts on it here. Null when the rig has none.
+	 */
+	private static com.frostfleee.lib.client.Reflexes reflexes(Rig rig, Rig.Placed placed, LivingEntity entity) {
+		if (rig.reflexes() == null || rig.torsoRest() == null || rig.reflexes().length == 0) {
+			return null;
+		}
+		Body[] bodies = placed.bodies();
+		List<com.frostfleee.lib.client.Reflexes.Fibre> fibres = new ArrayList<>();
+		for (Rig.Reflex reflex : rig.reflexes()) {
+			if (reflex.link() < 0 || reflex.link() >= placed.joints().length) {
+				continue;
+			}
+			Joint joint = placed.joints()[reflex.link()];
+			Rig.Link link = rig.links()[reflex.link()];
+			// The joint sits where the two parts meet; the limb's weight acts at its middle, and its lower half's further out.
+			double torque = com.frostfleee.lib.client.Reflexes.weightTorque(joint.b.mass, distance(joint.b, joint.a) * 0.5);
+			for (Rig.Link lower : rig.links()) {
+				if (lower.a() == link.b() && rig.parts()[lower.b()].key().endsWith(LOWER_SUFFIX)) {
+					torque += com.frostfleee.lib.client.Reflexes.weightTorque(bodies[lower.b()].mass, distance(bodies[lower.b()], joint.a) * 0.75);
+				}
+			}
+			com.frostfleee.lib.core.JointRole role;
+			com.frostfleee.lib.core.JointPose.Side side;
+			try {
+				role = com.frostfleee.lib.core.JointRole.valueOf(reflex.role());
+				side = com.frostfleee.lib.core.JointPose.Side.valueOf(reflex.side());
+			} catch (RuntimeException e) {
+				continue;
+			}
+			double[] r = reflex.rest();
+			fibres.add(new com.frostfleee.lib.client.Reflexes.Fibre(joint, role, side, reflex.hinge(), reflex.nested(), new float[] {(float) r[0], (float) r[1], (float) r[2]}, torque));
+		}
+		double[] t = rig.torsoRest();
+		return new com.frostfleee.lib.client.Reflexes(fibres, new float[] {(float) t[0], (float) t[1], (float) t[2]},
+				entity.getUUID().getMostSignificantBits() ^ entity.level().getGameTime());
+	}
+
+	private static double distance(Body a, Body b) {
+		return Math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
+	}
+
+	/** The end of a lower half's key (the client's LimbSplitter.LOWER): its upper half's key is the rest. */
+	private static final String LOWER_SUFFIX = "/frostfleeelib_lower";
+
+	/**
+	 * A body just started for a mob whose earlier body (a living ragdoll's, of whole limbs) had these parts in this pose:
+	 * each part goes where the same part lies, or for half of a limb, where that whole limb lies, as it sits in it at
+	 * rest. Parts with no counterpart (the wings) go with the torso. Copying the pose part by part instead would put an
+	 * upper half where the whole limb's middle was: a quarter of a limb too far down.
+	 */
+	public static void continueFrom(ServerRagdoll ragdoll, String[] earlierKeys, float[] earlierPose) {
+		LivingEntity entity = ragdoll.entity;
+		Rig earlierRig = RigBook.find(BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString(), entity.isBaby());
+		if (earlierRig == null || earlierPose == null) {
+			return;
+		}
+		// Both at rest where the mob stands now: the new body has not moved yet.
+		carry(place(entity, earlierRig).bodies(), earlierKeys, earlierPose, ragdoll.keys, ragdoll.bodies);
+	}
+
+	/**
+	 * The part of {@link #continueFrom} that is only geometry, for the unit tests: each of {@code bodies} (at rest, as
+	 * {@code earlierRest} is) is moved as its counterpart moved from {@code earlierRest} to {@code earlierPose}.
+	 */
+	static void carry(Body[] earlierRest, String[] earlierKeys, float[] earlierPose, String[] keys, Body[] bodies) {
+		for (int i = 0; i < bodies.length; i++) {
+			String key = keys[i];
+			// The wings are not in the rig: they go with the torso.
+			int j = key.equals(WINGS_KEY) ? -1 : indexOf(earlierKeys, key);
+			if (j < 0 && key.endsWith(LOWER_SUFFIX)) {
+				j = indexOf(earlierKeys, key.substring(0, key.length() - LOWER_SUFFIX.length()));
+			}
+			if (j < 0 || j >= earlierRest.length || j * 7 + 6 >= earlierPose.length) {
+				j = 0;
+			}
+			Body was = earlierRest[j], part = bodies[i];
+			int k = j * 7;
+			// How the earlier part turned from rest: now x inverse(rest).
+			double[] turn = mul(earlierPose[k + 3], earlierPose[k + 4], earlierPose[k + 5], earlierPose[k + 6], -was.qx, -was.qy, -was.qz, was.qw);
+			double[] offset = rotate(turn, part.x - was.x, part.y - was.y, part.z - was.z);
+			double[] q = mul(turn[0], turn[1], turn[2], turn[3], part.qx, part.qy, part.qz, part.qw);
+			double n = Math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+			part.position(earlierPose[k] + offset[0], earlierPose[k + 1] + offset[1], earlierPose[k + 2] + offset[2]).rotation(q[0] / n, q[1] / n, q[2] / n, q[3] / n);
+		}
+	}
+
+	private static int indexOf(String[] keys, String key) {
+		for (int i = 0; i < keys.length; i++) {
+			if (keys[i].equals(key)) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	private static double[] mul(double ax, double ay, double az, double aw, double bx, double by, double bz, double bw) {
+		return new double[] {aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw,
+				aw * bw - ax * bx - ay * by - az * bz};
+	}
+
+	private static double[] rotate(double[] q, double x, double y, double z) {
+		// v' = q v q*
+		double[] t = mul(q[0], q[1], q[2], q[3], x, y, z, 0.0);
+		double[] r = mul(t[0], t[1], t[2], t[3], -q[0], -q[1], -q[2], q[3]);
+		return new double[] {r[0], r[1], r[2]};
+	}
+
+	/** A rig part's role by name; the first part is the torso whatever it is called. */
+	private static com.frostfleee.lib.core.JointRole role(String name, int index) {
+		try {
+			return com.frostfleee.lib.core.JointRole.valueOf(name);
+		} catch (RuntimeException e) {
+			return index == 0 ? com.frostfleee.lib.core.JointRole.BODY : com.frostfleee.lib.core.JointRole.LEG;
+		}
 	}
 
 	/** Lets the body go: it disappears for every player. */
@@ -213,6 +346,10 @@ public final class ServerRagdolls {
 				ragdoll.island.wake();
 			}
 			fluids(level, ragdoll);
+			if (ragdoll.reflexes != null && !ragdoll.island.failed) {
+				// A corpse's fall reflexes and its twitches after landing, by Ragdoll Deaths' Reflexes and Leg Kicks.
+				ragdoll.reflexes.update(ragdoll.bodies[0], ragdoll.age, com.frostfleee.lib.core.DeathSettings.get());
+			}
 			pushedByWalkers(level, ragdoll);
 			com.frostfleee.lib.world.Pistons.push(level, ragdoll.island);
 		}
@@ -223,6 +360,11 @@ public final class ServerRagdolls {
 				}
 			}
 			host.world.step();
+		}
+		for (ServerRagdoll ragdoll : ragdolls) {
+			if (ragdoll.special != null && !ragdoll.island.failed) {
+				ragdoll.special.afterTick(ragdoll);
+			}
 		}
 		for (int i = ragdolls.size() - 1; i >= 0; i--) {
 			ServerRagdoll ragdoll = ragdolls.get(i);
@@ -245,11 +387,16 @@ public final class ServerRagdolls {
 		}
 	}
 
-	/** Water and lava hold a body up and slow it, as on the client: lighter in water than in lava. */
+	/**
+	 * Water and lava hold a body up and slow it: a living ragdoll lighter in water than in lava, a corpse as Ragdoll
+	 * Deaths' bodies are (Water Behavior, Sink in Lava; see Corpses).
+	 */
 	private static void fluids(ServerLevel level, ServerRagdoll ragdoll) {
 		BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
-		boolean wet = false;
-		for (Body b : ragdoll.bodies) {
+		boolean wet = false, inLava = false;
+		com.frostfleee.lib.core.RagdollConfig deaths = ragdoll.living ? null : com.frostfleee.lib.core.DeathSettings.get();
+		for (int i = 0; i < ragdoll.bodies.length; i++) {
+			Body b = ragdoll.bodies[i];
 			FluidState fluid = level.getFluidState(at.set(b.x, b.y, b.z));
 			if (fluid.isEmpty()) {
 				b.lift = b.fluidDrag = b.fluidSpinDrag = 0.0;
@@ -258,11 +405,16 @@ public final class ServerRagdolls {
 			}
 			wet = true;
 			boolean water = fluid.is(FluidTags.WATER);
+			inLava |= !water;
 			double top = at.getY() + fluid.getHeight(level, at);
 			double under = Math.max(0.0, Math.min(1.0, (top - (b.y - b.halfHeight())) / (2.0 * b.halfHeight())));
-			b.lift = (water ? 34.0 : 26.0) * under;
-			b.fluidDrag = (water ? 2.5 : 6.0) * under;
-			b.fluidSpinDrag = (water ? 2.0 : 5.0) * under;
+			if (deaths != null) {
+				Corpses.fluid(b, ragdoll.roles[i], i == 0, !water, under, ragdoll.lavaTicks, deaths);
+			} else {
+				b.lift = (water ? 34.0 : 26.0) * under;
+				b.fluidDrag = (water ? 2.5 : 6.0) * under;
+				b.fluidSpinDrag = (water ? 2.0 : 5.0) * under;
+			}
 			Vec3 flow = fluid.getFlow(level, at);
 			b.flowX = flow.x * CURRENT;
 			b.flowY = 0.0;
@@ -273,6 +425,7 @@ public final class ServerRagdolls {
 				b.flowY = state.getValue(net.minecraft.world.level.block.BubbleColumnBlock.DRAG_DOWN) ? MAGMA_PULL : SOUL_SAND_LIFT;
 			}
 		}
+		ragdoll.lavaTicks = inLava ? ragdoll.lavaTicks + 1 : 0;
 		if (wet && ragdoll.island.asleep) {
 			ragdoll.island.wake();
 		}
@@ -296,11 +449,16 @@ public final class ServerRagdolls {
 
 	/** Whether what set an explosion off is a wind charge (a player's or a breeze's): its burst pushes and harms nothing. */
 	public static boolean isWindCharge(net.minecraft.world.entity.Entity source) {
-		return source != null && source.getClass().getSimpleName().contains("WindCharge");
+		// By the entity's id (wind_charge, breeze_wind_charge, and modded ones named so), never by its class: the released
+		// Fabric and Quilt game names its classes class_1234, and a wind charge was taken for an explosion there.
+		return source != null && BuiltInRegistries.ENTITY_TYPE.getKey(source.getType()).getPath().contains("wind_charge");
 	}
 
-	/** Players and mobs walking into a body push it along; nothing pushes back. */
+	/** Players and mobs walking into a body push it along; nothing pushes back. A corpse only with Push Bodies on. */
 	private static void pushedByWalkers(ServerLevel level, ServerRagdoll ragdoll) {
+		if (!ragdoll.living && !com.frostfleee.lib.core.DeathSettings.get().pushBodies) {
+			return;
+		}
 		Body t = ragdoll.bodies[0];
 		AABB around = new AABB(t.x - 2.0, t.y - 2.0, t.z - 2.0, t.x + 2.0, t.y + 2.0, t.z + 2.0);
 		for (Entity walker : level.getEntities(ragdoll.entity, around, e -> e instanceof LivingEntity living && living.isAlive() && !living.isSpectator())) {

@@ -404,6 +404,34 @@ final class PhysicsRagdoll {
 		return island != null;
 	}
 
+	/** Built again (see {@link #unbuild}): what the first build already did once, like the blood of the blow, is not done twice. */
+	boolean rebuilt;
+
+	/** Whether this body has knees and elbows: arms and legs in two parts each. */
+	boolean bends() {
+		for (Link link : links) {
+			String[] path = link.path();
+			if (path.length > 0 && path[path.length - 1].equals(LimbSplitter.LOWER)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Forgets the body built, so it is built again on the next frame: the server's body for this mob came with other
+	 * parts than this client built (knees and elbows, or none), and this one must match it to follow it.
+	 */
+	void unbuild() {
+		island = null;
+		remote = null;
+		remoteIndex = null;
+		remoteRelative = null;
+		special = null;
+		reflexes = null;
+		rebuilt = true;
+	}
+
 	void finishBuild(Island island, Body[] bodies, Link[] links, int torso) {
 		this.island = island;
 		this.bodies = bodies;
@@ -1001,9 +1029,7 @@ final class PhysicsRagdoll {
 				continue;
 			}
 			count++;
-			double angle = joint.hingeAngle();
-			double outside = Math.max(joint.lo - angle, angle - joint.hi);
-			worstDegreesOutside[0] = Math.max(worstDegreesOutside[0], Math.toDegrees(outside));
+			worstDegreesOutside[0] = Math.max(worstDegreesOutside[0], Math.toDegrees(joint.pastStop()));
 		}
 		return count;
 	}

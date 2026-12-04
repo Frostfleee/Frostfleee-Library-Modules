@@ -66,4 +66,21 @@ class BubbleShaftTest {
 		System.out.println("BUBBLE SHAFT: " + stuck + " of 96 bodies stayed down" + where);
 		assertEquals(0, stuck, "bodies held in a narrow bubble column:" + where);
 	}
+
+	@Test
+	void blocksStackedStraightUpAreJoinedIntoOneBox() {
+		// A wall: two columns of three blocks, collected a layer at a time from the bottom as BlockColliders does, the
+		// middle block of the second of another surface (ice: kept apart), and a slab on top of the first.
+		BoxBuffer boxes = new BoxBuffer();
+		for (int y = 0; y < 3; y++) {
+			boxes.add(0, y, 0, 1, y + 1, 1, 0.8, 0);
+			boxes.add(2, y, 0, 3, y + 1, 1, y == 1 ? 0.05 : 0.8, 0);
+		}
+		boxes.add(0, 3, 0, 1, 3.5, 1, 0.8, 0);
+		boxes.joinStacks();
+		assertEquals(4, boxes.size());
+		// The first column is one box from 0 to 3; the slab on it joins it too (its bottom is the column's top).
+		assertEquals(0.0, boxes.data[1]);
+		assertEquals(3.5, boxes.data[4]);
+	}
 }

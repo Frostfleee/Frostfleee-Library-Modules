@@ -14,8 +14,28 @@ import com.frostfleee.lib.physics.Joint;
  * @param width the mob's hitbox width when it was measured; a bigger or smaller mob of the kind is scaled by its own
  * @param parts the boxes, torso first
  * @param links the joints between them
+ * @param reflexes the joints that move on their own while the body falls and just after it lands (the client's
+ * Reflexes), or null when none were measured
+ * @param torsoRest the torso's angles in the model's rest pose, for the reflexes
  */
-public record Rig(String id, double width, double height, Part[] parts, Link[] links) {
+public record Rig(String id, double width, double height, Part[] parts, Link[] links, Reflex[] reflexes, double[] torsoRest) {
+	public Rig(String id, double width, double height, Part[] parts, Link[] links) {
+		this(id, width, height, parts, links, null, null);
+	}
+
+	/**
+	 * A joint with a reflex.
+	 *
+	 * @param link which joint (an index into {@link Rig#links})
+	 * @param role the limb's role, as a {@code JointRole} name
+	 * @param side its side, as a {@code JointPose.Side} name
+	 * @param hinge a knee or an elbow, which never moves on its own
+	 * @param nested whether the part is inside the piece it hangs from in the model
+	 * @param rest the part's angles in the model's rest pose
+	 */
+	public record Reflex(int link, String role, String side, boolean hinge, boolean nested, double[] rest) {
+	}
+
 	/**
 	 * One box.
 	 *

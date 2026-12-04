@@ -35,26 +35,14 @@ final class EntityFilter {
 		return withinRenderDistance(entity.position(), config);
 	}
 
-	/**
-	 * Riding a mob (a horse, a spider, a chicken, a ravager) and above any water or lava, so the body can be thrown
-	 * off. Boats and minecarts are {@link #isVehicleRider}.
-	 */
+	/** Riding a mob and above any water or lava, so the body can be thrown off (see Corpses). */
 	static boolean isMountedRider(LivingEntity entity) {
-		return entity.getVehicle() instanceof LivingEntity && !entity.isInWater() && !entity.isInLava();
+		return com.frostfleee.lib.server.Corpses.isMountedRider(entity);
 	}
 
-	/**
-	 * Seated in a boat, a raft or a minecart (of any kind): the body slumps out of the seat with the vehicle's
-	 * momentum, whatever Thrown Riders is set to. Known by the vehicle's id, which has had different classes across
-	 * game versions; modded boats and carts named that way count too.
-	 */
+	/** Seated in a boat, a raft or a minecart (see Corpses). */
 	static boolean isVehicleRider(LivingEntity entity) {
-		Entity vehicle = entity.getVehicle();
-		if (vehicle == null || vehicle instanceof LivingEntity) {
-			return false;
-		}
-		String path = BuiltInRegistries.ENTITY_TYPE.getKey(vehicle.getType()).getPath();
-		return path.endsWith("boat") || path.endsWith("raft") || path.contains("minecart");
+		return com.frostfleee.lib.server.Corpses.isVehicleRider(entity);
 	}
 
 	static boolean withinRenderDistance(Vec3 position, RagdollConfig config) {
