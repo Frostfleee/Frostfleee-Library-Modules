@@ -70,6 +70,13 @@ abstract class LivingEntityRendererMixin {
 		return RagdollRenderData.texture(state, texture);
 	}
 
+	// The render type the mob is submitted with: when it is the body's own skin copy, its repeated parts are drawn from
+	// their own bands of it (see SkinBands).
+	@com.llamalad7.mixinextras.injector.ModifyReturnValue(method = "getRenderType", at = @At("RETURN"))
+	private net.minecraft.client.renderer.rendertype.RenderType frostfleeelib$skinType(net.minecraft.client.renderer.rendertype.RenderType renderType, @Local(argsOnly = true) LivingEntityRenderState state) {
+		return RagdollRenderData.skinType(state, renderType);
+	}
+
 	// A body that has been in lava is drawn burnt: its own colours are multiplied down to almost black.
 	@ModifyExpressionValue(
 			method = "submit(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V",

@@ -29,6 +29,27 @@ import net.minecraft.world.phys.AABB;
 
 public final class RagdollTracker {
 	public static final RagdollTracker INSTANCE = new RagdollTracker();
+	/** While a screen draws an entity as a preview (the inventory's player): drawn as it stands, never as a body. */
+	public static boolean drawingInGui;
+	/** For the self-tests: how many times a screen's preview was drawn standing instead of as its body. */
+	public static int previewsStanding;
+	/** Whether the preview being drawn had its render state made through createRenderState (see previewDrawn). */
+	public static boolean guiStateMade;
+
+	/**
+	 * A preview (InventoryScreen) was drawn. Fabric API for 1.21.6 to 1.21.8 makes the preview's render state its own
+	 * way, past createRenderState: then nothing puts a body on it, so a dead or limp one's preview stands all the same.
+	 */
+	public static void previewDrawn(LivingEntity entity) {
+		if (!guiStateMade && (dead(entity) || RemoteRagdolls.isLimp(entity.getId()))) {
+			previewsStanding++;
+		}
+	}
+
+	/** For the self-tests: how many times a body has bled from a blow (a death, or a hit while limp). */
+	public static int bloodBlows() {
+		return Blood.blows();
+	}
 
 	private final Int2ObjectMap<ActiveRagdoll> active = new Int2ObjectOpenHashMap<>();
 	private final Map<LivingEntity, ActiveRagdoll> ghosts = new IdentityHashMap<>();
@@ -46,17 +67,29 @@ public final class RagdollTracker {
 	}
 
 	public void onStateCreated(EntityRenderer renderer, Entity entity, EntityRenderState state, float partialTicks) {
+		if (drawingInGui) {
+			guiStateMade = true;
+		}
 		RagdollRenderData.clear(state);
 		if (!(entity instanceof LivingEntity living)) {
 			return;
 		}
 		StuckArrows.note(state, living);
 		Wounds.note(state, living);
+		if (RemoteRagdolls.drawnElsewhere(living)) {
+			// A dead player whose corpse a stand-in draws (see RemoteRagdolls.standIn): no second body.
+			return;
+		}
 		RemoteRagdolls.Remote remote = RemoteRagdolls.of(living.getId());
 		// A living mob or player the server holds limp is drawn as a body too. A dead mob gets its body on the first frame
 		// it is drawn dead, even before this client has ticked its deathTime: a client that is slow to tick it (seen on a
 		// 1.21.1 self-test, where the dying mobs stood still at deathTime 0 until the server removed them) still makes one.
-		if (!dead(living) && (remote == null || !remote.living || remote.ended())) {
+		if (!dead(living) && (remote == null || remote.ended() || !remote.living && !RemoteRagdolls.isBodyEntity(living.getId()))) {
+			return;
+		}
+		if (drawingInGui) {
+			// The inventory screen draws this player as they stand (a limp player's preview stays there).
+			previewsStanding++;
 			return;
 		}
 		if (!(state instanceof LivingEntityRenderState livingState) || !(renderer instanceof LivingEntityRenderer)) {
@@ -139,7 +172,8 @@ public final class RagdollTracker {
 		if (ragdoll.keptAsGhost()) {
 			ragdoll.becomeGhost(tick);
 			ghosts.put(ragdoll.entity, ragdoll);
-		} else if (entity.isRemoved() && ragdoll.entity.isDeadOrDying()) {
+		} else if (entity.isRemoved() && (ragdoll.entity.isDeadOrDying() || ragdoll.remote() != null && ragdoll.remote().ended() && !ragdoll.remote().living)) {
+			// (The second: the stand-in for a player's corpse, alive as it is, taken away as the server ended the corpse.)
 			ragdoll.vanish();
 		} else {
 			ragdoll.discard();
@@ -154,6 +188,13 @@ public final class RagdollTracker {
 		tick++;
 		RagdollConfig config = ConfigStore.get();
 		deathCamera(config);
+		// The game puts a player's fire out as they die, and this client hears of both at once: whether each player was
+		// burning is noted while they live, for their corpse (see diedBurning).
+		for (net.minecraft.world.entity.player.Player player : tickedLevel.players()) {
+			if (!player.isDeadOrDying()) {
+				burningAlive.put(player, player.isOnFire());
+			}
+		}
 
 		active.values().removeIf(ragdoll -> {
 			// A dying mob whose removal is late (a busy server) keeps its body: it becomes a ghost when the mob is removed,
@@ -277,8 +318,41 @@ public final class RagdollTracker {
 
 	/** Where a dead entity's physics body has its head on the frame being drawn, or null if it has none. */
 	public net.minecraft.world.phys.Vec3 bodyHead(LivingEntity entity, float partialTicks) {
+		int standIn = RemoteRagdolls.drawnAs(entity.getId());
+		if (standIn >= 0 && entity.level().getEntity(standIn) instanceof LivingEntity corpse) {
+			// A dead player whose corpse a stand-in draws: the death camera follows that body.
+			entity = corpse;
+		}
 		ActiveRagdoll ragdoll = find(entity);
 		return ragdoll == null ? null : ragdoll.physicsHead(partialTicks);
+	}
+
+	/** Whether each player was burning on their last living tick (see tick). */
+	private final Map<LivingEntity, Boolean> burningAlive = new java.util.WeakHashMap<>();
+
+	/** A living player seen burning, between ticks too: when the client hears of their fire (see LivingEntityMixin). */
+	public void noteBurning(LivingEntity player) {
+		if (!player.isDeadOrDying() && player.isOnFire()) {
+			burningAlive.put(player, true);
+		}
+	}
+
+	/** Whether this dead player was burning as they died (the game has put the fire out since). */
+	boolean diedBurning(LivingEntity entity) {
+		return entity instanceof net.minecraft.world.entity.player.Player && Boolean.TRUE.equals(burningAlive.get(entity));
+	}
+
+	/** For the self-test: whether the corpse of the entity with this id is burning, or null when it has no body. */
+	Boolean burning(int entityId) {
+		ActiveRagdoll ragdoll = active.get(entityId);
+		if (ragdoll == null) {
+			for (ActiveRagdoll ghost : ghosts.values()) {
+				if (ghost.entity.getId() == entityId) {
+					ragdoll = ghost;
+				}
+			}
+		}
+		return ragdoll == null ? null : ragdoll.burning();
 	}
 
 	/** The ghost bodies to draw in this level, for versions that draw entities from a list instead of extracting them. */
@@ -382,6 +456,21 @@ public final class RagdollTracker {
 		return ragdoll == null || ragdoll.entity != entity ? null : ragdoll.renderBounds();
 	}
 
+	/** Where this entity's body is, for the game's own distance rule: its nearest piece, if it came apart; null without one. */
+	public Vec3 drawnPosition(LivingEntity entity) {
+		ActiveRagdoll ragdoll = entity.isRemoved() ? ghosts.get(entity) : active.get(entity.getId());
+		return ragdoll == null || ragdoll.entity != entity || ragdoll.renderBounds() == null ? null : ragdoll.drawnPosition();
+	}
+
+	/** Once a frame per mob, as the game asks whether to draw it: the body's flicker check (see PhysicsRagdoll.frameCheck). */
+	public void frameCheck(LivingEntity entity, double camX, double camY, double camZ) {
+		ActiveRagdoll ragdoll = entity.isRemoved() ? ghosts.get(entity) : active.get(entity.getId());
+		if (ragdoll != null && ragdoll.entity == entity && ragdoll.physics() != null) {
+			net.minecraft.world.entity.Entity eye = net.minecraft.client.Minecraft.getInstance().getCameraEntity();
+			ragdoll.physics().frameCheck(camX, camY, camZ, eye == null ? null : eye.getViewVector(1.0F));
+		}
+	}
+
 	public void clear() {
 		RemoteRagdolls.clear();
 		active.clear();
@@ -479,9 +568,11 @@ public final class RagdollTracker {
 		net.minecraft.world.level.block.state.BlockState box = Compat.shulkerBox(color).defaultBlockState();
 		shulker.level().addDestroyBlockEffect(BlockPos.containing(where), box);
 		if (ConfigStore.get().impactSounds) {
-			net.minecraft.world.level.block.SoundType sound = box.getSoundType();
-			shulker.level().playLocalSound(where.x, where.y, where.z, sound.getBreakSound(), net.minecraft.sounds.SoundSource.BLOCKS,
-					(sound.getVolume() + 1.0F) / 2.0F, sound.getPitch() * 0.8F, false);
+			BlockSounds sound = Compat.blockSounds(shulker.level(), box);
+			if (sound.breaks() != null) {
+				shulker.level().playLocalSound(where.x, where.y, where.z, sound.breaks(), net.minecraft.sounds.SoundSource.BLOCKS,
+						(sound.volume() + 1.0F) / 2.0F, sound.pitch() * 0.8F, false);
+			}
 		}
 	}
 

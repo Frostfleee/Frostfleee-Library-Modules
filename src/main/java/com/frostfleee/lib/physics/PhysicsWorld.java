@@ -128,6 +128,12 @@ public final class PhysicsWorld {
 
 	public void remove(Island island) {
 		islands.remove(island);
+		for (Island other : islands) {
+			if (!other.asleep && other.apart() && other.overlaps(island)) {
+				// A piece lying still on top of it falls.
+				other.wake();
+			}
+		}
 	}
 
 	public void clear() {
@@ -186,12 +192,18 @@ public final class PhysicsWorld {
 				}
 				for (int j = 0; j < n; j++) {
 					Island mover = islands.get(j);
-					if (!mover.asleep && !mover.failed && mover.maxSpeed > wakeSpeed && mover.overlaps(sleeper)) {
-						sleeper.wake();
+					if (!mover.asleep && !mover.failed && sleeper.wokenBy(mover, wakeSpeed)) {
 						prepare(sleeper);
 						break;
 					}
 				}
+			}
+		}
+
+		for (int i = 0; i < n; i++) {
+			Island is = islands.get(i);
+			if (!is.failed && !is.asleep) {
+				is.rest(sleepDelay, bodyCollisions ? islands : null);
 			}
 		}
 
@@ -222,6 +234,18 @@ public final class PhysicsWorld {
 			}
 		}
 
+		boolean hinged = false;
+		for (int i = 0; i < n && !hinged; i++) {
+			Island is = islands.get(i);
+			if (!is.failed && !is.asleep) {
+				for (Joint j : is.joints) {
+					if (!j.idle() && j.type == Joint.Type.HINGE) {
+						hinged = true;
+						break;
+					}
+				}
+			}
+		}
 		double h = STEP / substeps;
 		double invH = 1.0 / h;
 		substep = h;
@@ -238,7 +262,7 @@ public final class PhysicsWorld {
 					b.refresh();
 				}
 				for (Joint j : is.joints) {
-					if (!j.broken) {
+					if (!j.idle()) {
 						prepareJoint(j);
 					}
 				}
@@ -256,7 +280,7 @@ public final class PhysicsWorld {
 					integrateVelocity(b, h);
 				}
 				for (Joint j : is.joints) {
-					if (!j.broken) {
+					if (!j.idle()) {
 						warmStart(j);
 					}
 				}
@@ -266,6 +290,11 @@ public final class PhysicsWorld {
 			}
 
 			solve(true, invH);
+			if (hinged) {
+				// A second pass while a body with knees and elbows is awake: one pass let a heavy torso landing on its
+				// feet fold a knee up to 22 degrees past its stop with three substeps, and 74 with two (KneeLandingTest).
+				solve(true, invH);
+			}
 			for (int i = 0; i < n; i++) {
 				Island is = islands.get(i);
 				if (is.failed || is.asleep) {
@@ -276,6 +305,15 @@ public final class PhysicsWorld {
 						b.x += b.vx * h;
 						b.y += b.vy * h;
 						b.z += b.vz * h;
+						if (b.maxSpin > 0.0) {
+							double spin2 = b.wx * b.wx + b.wy * b.wy + b.wz * b.wz;
+							if (spin2 > b.maxSpin * b.maxSpin) {
+								double cap = b.maxSpin / Math.sqrt(spin2);
+								b.wx *= cap;
+								b.wy *= cap;
+								b.wz *= cap;
+							}
+						}
 						b.applyRotation(b.wx * h, b.wy * h, b.wz * h);
 					}
 				}
@@ -288,7 +326,7 @@ public final class PhysicsWorld {
 					continue;
 				}
 				for (Joint j : is.joints) {
-					if (j.broken) {
+					if (j.idle()) {
 						continue;
 					}
 					if (j.damping > 0.0) {
@@ -308,7 +346,9 @@ public final class PhysicsWorld {
 			Island is = islands.get(i);
 			if (!is.failed && !is.asleep) {
 				for (Body b : is.bodies) {
-					b.heldCount = 0;
+					if (!b.resting) {
+						b.heldCount = 0;
+					}
 				}
 			}
 		}
@@ -319,8 +359,82 @@ public final class PhysicsWorld {
 			Island is = islands.get(i);
 			if (!is.failed && !is.asleep) {
 				project(is);
+				unbury(is);
 				finish(is);
 			}
+		}
+	}
+
+	/** For tests: whether parts are moved out of blocks (see unbury). */
+	/** How many times a part was moved out of a block it ended a step inside (see unbury); for the self-test. */
+	public static long unburied;
+	/** How far inside a block a part's middle must be to count as buried: the self-test's own measure. */
+	private static final double BURIED_INSET = 0.03;
+	/** How far past the face a buried part's middle is put. */
+	private static final double UNBURY_CLEAR = 0.01;
+
+	/**
+	 * Moves a part whose middle ended the step inside a block out of it, through the nearest face that has open space past
+	 * it (the top first, when that is no further than the nearest other way out), and takes away its speed into the
+	 * block. Contacts alone can lose to the rest of the body: a dead mob that falls 55 blocks lands at about 45 blocks a
+	 * second, and the heavy torso landing on a thin arm or leg drove it into the ground, where the gentle push-out of a
+	 * contact (maxPushOut) took up to 4 ticks to bring it back (8 of 38 bodies in a probe, 2026-12-07; once in the
+	 * library gate a skeleton's arm, its joint broken by the landing, was seen inside a hill). Like the projections
+	 * above, this has the last word; the contacts of the next step then settle the rest of the part as usual.
+	 */
+	private void unbury(Island is) {
+		if (colliders == null) {
+			return;
+		}
+		for (Body b : is.bodies) {
+			if (b.im == 0.0) {
+				continue;
+			}
+			BoxBuffer boxes = is.regionOf(b.index).statics;
+			double[] d = boxes.data;
+			int at = -1;
+			for (int k = 0, o = 0; k < boxes.count; k++, o += BoxBuffer.STRIDE) {
+				if (b.x > d[o] + BURIED_INSET && b.x < d[o + 3] - BURIED_INSET && b.y > d[o + 1] + BURIED_INSET && b.y < d[o + 4] - BURIED_INSET
+						&& b.z > d[o + 2] + BURIED_INSET && b.z < d[o + 5] - BURIED_INSET) {
+					at = o;
+					break;
+				}
+			}
+			if (at < 0) {
+				continue;
+			}
+			// The six ways out: up, down, east, west, south, north, each the distance to that face.
+			double[] dist = {d[at + 4] - b.y, b.y - d[at + 1], d[at + 3] - b.x, b.x - d[at], d[at + 5] - b.z, b.z - d[at + 2]};
+			double[][] normal = {{0, 1, 0}, {0, -1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}};
+			int best = -1;
+			for (int w = 0; w < 6; w++) {
+				double far = dist[w] + UNBURY_CLEAR;
+				if (covered(boxes, b.x + normal[w][0] * far, b.y + normal[w][1] * far, b.z + normal[w][2] * far)) {
+					continue;
+				}
+				// Up wins over a nearer side or bottom unless that is less than half as far: a body lies on the ground.
+				double cost = w == 0 ? dist[w] * 0.5 : dist[w];
+				if (best < 0 || cost < (best == 0 ? dist[0] * 0.5 : dist[best])) {
+					best = w;
+				}
+			}
+			if (best < 0) {
+				continue;
+			}
+			double far = dist[best] + UNBURY_CLEAR;
+			double nx = normal[best][0], ny = normal[best][1], nz = normal[best][2];
+			b.x += nx * far;
+			b.y += ny * far;
+			b.z += nz * far;
+			double into = b.vx * nx + b.vy * ny + b.vz * nz;
+			if (into < 0.0) {
+				b.vx -= into * nx;
+				b.vy -= into * ny;
+				b.vz -= into * nz;
+			}
+			b.refresh();
+			b.updateBounds(0.0);
+			unburied++;
 		}
 	}
 
@@ -334,7 +448,7 @@ public final class PhysicsWorld {
 	 * of its body is moved on, and the solver, pulling it back through the squeeze, flung it and its body about for good
 	 * (a leg ended up ten blocks from its hip). This is what PhysX calls joint projection.
 	 */
-	private static void project(Island is) {
+	private void project(Island is) {
 		for (Joint j : is.joints) {
 			if (j.broken) {
 				continue;
@@ -365,16 +479,241 @@ public final class PhysicsWorld {
 			b.updateBounds(0.0);
 		}
 		for (Joint j : is.joints) {
-			if (!j.broken && j.type == Joint.Type.HINGE) {
+			if (j.broken) {
+				continue;
+			}
+			if (j.type == Joint.Type.HINGE) {
 				projectHinge(j);
+			} else {
+				projectSwing(is, j);
 			}
 		}
 	}
 
+	/** A ball joint this far past its stop, in radians, is solved once more after the contacts, as a knee at its stop is. */
+	private static final double RESOLVE_SWING = Math.toRadians(2.0);
+	/** A limb swung further past the stop of its ball joint than this, in radians, is turned back (see projectSwing). */
+	static final double PROJECT_SWING = Math.toRadians(7.0);
+	/** Which parts hang from the joint being turned back, itself included (see projectSwing). */
+	private boolean[] hanging = new boolean[0];
+	/** The way back to the stop, in world space, worked out by {@link #pastSwing}: a limb turning about it goes further past. */
+	private double backX, backY, backZ;
+	/** How far it has to turn that way for each radian it is past, at least 1 (see pastSwing). */
+	private double backRate;
+
+	/**
+	 * Turns a leg, an arm or a head that is far past the stop of its ball joint back towards it, as projectHinge does for
+	 * a knee: what one step added is taken back at once, and a limb that was already lying there a little each step. The
+	 * stop is soft, and a limb does not touch the part it hangs from, so a hard blow folded a leg right up through its own
+	 * body. There the body's other limbs pinned it, the stop pushed back at every step against them, and the leg twitched
+	 * for ever on a body that never lay still: 7 of 2000 zombies thrown by a blast, and the ten shakes of the Ragdoll
+	 * Deaths gate's Quilt 26.1 game of 2026-12-15 (BlastSettleTest).
+	 * It never turns a part deep into the ground or a wall: a thigh takes its shin along, and a body landing on its feet had a
+	 * shin turned down through the floor. There it is turned as far as there is room, and the rest in later steps.
+	 */
+	private void projectSwing(Island is, Joint j) {
+		Body a = j.a, b = j.b;
+		if (b.im == 0.0 || j.swing1Hi >= Math.PI && j.swing1Lo <= -Math.PI && j.swing2Hi >= Math.PI && j.swing2Lo <= -Math.PI) {
+			return;
+		}
+		double past = pastSwing(j);
+		double before = Double.isNaN(j.projectedPast) ? past : j.projectedPast;
+		double allowed = Math.max(PROJECT_SWING, before - PROJECT_TURN);
+		// A limb someone holds goes where the hand takes it.
+		if (past <= allowed || b.gripped) {
+			j.projectedPast = past;
+			return;
+		}
+		// Everything that hangs from the limb turns with it (a thigh takes its shin along). Joints are listed from the
+		// torso outwards, so one pass finds them all.
+		if (hanging.length < is.bodies.length) {
+			hanging = new boolean[is.bodies.length];
+		}
+		java.util.Arrays.fill(hanging, false);
+		hanging[b.index] = true;
+		for (Joint other : is.joints) {
+			if (!other.broken && hanging[other.a.index]) {
+				hanging[other.b.index] = true;
+			}
+		}
+		double pax = a.r00 * j.ax + a.r01 * j.ay + a.r02 * j.az, pay = a.r10 * j.ax + a.r11 * j.ay + a.r12 * j.az, paz = a.r20 * j.ax + a.r21 * j.ay + a.r22 * j.az;
+		double px = a.x + pax, py = a.y + pay, pz = a.z + paz;
+		if (poses.length < is.bodies.length * 8) {
+			poses = new double[is.bodies.length * 8];
+		}
+		for (Body c : is.bodies) {
+			if (c.im != 0.0) {
+				int at = c.index * 8;
+				poses[at] = c.x;
+				poses[at + 1] = c.y;
+				poses[at + 2] = c.z;
+				poses[at + 3] = c.qx;
+				poses[at + 4] = c.qy;
+				poses[at + 5] = c.qz;
+				poses[at + 6] = c.qw;
+				poses[at + 7] = sunk(is, c);
+			}
+		}
+		double left = allowed;
+		turnHanging(is, px, py, pz, (allowed - past) * backRate);
+		double over;
+		for (int tries = 0; (over = turnedIntoTheWorld(is)) > TURN_LIFT; tries++) {
+			putBack(is);
+			if (tries == 3) {
+				left = past;
+				over = 0.0;
+				break;
+			}
+			left = (left + past) / 2.0;
+			turnHanging(is, px, py, pz, (left - past) * backRate);
+		}
+		j.projectedPast = left;
+		if (over > 0.0) {
+			// The ground does not give way, so the body goes up.
+			int[] groups = is.groups();
+			for (Body c : is.bodies) {
+				if (groups[c.index] == groups[b.index] && c.im != 0.0) {
+					c.y += over;
+					c.updateBounds(0.0);
+				}
+			}
+			// Against a wall or under a ceiling that does not help (it would climb the wall): then it stays as it was.
+			if (turnedIntoTheWorld(is) > 1.0e-3) {
+				putBack(is);
+				j.projectedPast = past;
+			}
+		}
+		// It keeps no spin that would take it further past.
+		double spin = (b.wx - a.wx) * backX + (b.wy - a.wy) * backY + (b.wz - a.wz) * backZ;
+		if (spin > 0.0) {
+			b.wx -= spin * backX;
+			b.wy -= spin * backY;
+			b.wz -= spin * backZ;
+		}
+	}
+
+	/** Undoes what projectSwing did to the body in this step. */
+	private void putBack(Island is) {
+		for (Body c : is.bodies) {
+			if (c.im != 0.0) {
+				int at = c.index * 8;
+				c.x = poses[at];
+				c.y = poses[at + 1];
+				c.z = poses[at + 2];
+				c.qx = poses[at + 3];
+				c.qy = poses[at + 4];
+				c.qz = poses[at + 5];
+				c.qw = poses[at + 6];
+				c.refresh();
+				c.updateBounds(0.0);
+			}
+		}
+	}
+
+	/** Where the parts were before projectSwing turned some of them, eight numbers each: place, rotation and how deep it was sunk. */
+	private double[] poses = new double[0];
+
+	/**
+	 * How deep a turn may press a part into the ground, in blocks. Not at all, and a leg folded under a body lying on it
+	 * never came out: the ground was in its way. Pressed in this little, the contact lifts the body off it.
+	 */
+	private static final double TURN_SINK = 0.04;
+	/** How far a turn may lift the whole body in one step, in blocks, where the ground is in the way: about a block a second. */
+	private static final double TURN_LIFT = 0.02;
+
+	/** How far the turn just made pressed a part into the world, past {@link #TURN_SINK} and past where it was. */
+	private double turnedIntoTheWorld(Island is) {
+		double over = 0.0;
+		for (Body c : is.bodies) {
+			if (c.im != 0.0) {
+				over = Math.max(over, sunk(is, c) - Math.max(TURN_SINK, poses[c.index * 8 + 7]));
+			}
+		}
+		return over;
+	}
+
+	/** How deep the deepest corner of a part is inside a fixed box. */
+	private static double sunk(Island is, Body b) {
+		BoxBuffer boxes = is.regionOf(b.index).statics;
+		double[] d = boxes.data;
+		double deepest = 0.0;
+		for (int k = 0, at = 0; k < boxes.count; k++, at += BoxBuffer.STRIDE) {
+			if (b.minX > d[at + 3] || b.maxX < d[at] || b.minY > d[at + 4] || b.maxY < d[at + 1] || b.minZ > d[at + 5] || b.maxZ < d[at + 2]) {
+				continue;
+			}
+			for (int i = 0; i < 8; i++) {
+				double hx = (i & 1) == 0 ? -b.hx : b.hx, hy = (i & 2) == 0 ? -b.hy : b.hy, hz = (i & 4) == 0 ? -b.hz : b.hz;
+				double x = b.x + b.r00 * hx + b.r01 * hy + b.r02 * hz, y = b.y + b.r10 * hx + b.r11 * hy + b.r12 * hz, z = b.z + b.r20 * hx + b.r21 * hy + b.r22 * hz;
+				deepest = Math.max(deepest, Math.min(Math.min(Math.min(x - d[at], d[at + 3] - x), Math.min(y - d[at + 1], d[at + 4] - y)), Math.min(z - d[at + 2], d[at + 5] - z)));
+			}
+		}
+		return deepest;
+	}
+
+	/** Turns every hanging part about a point (the socket), round the way back found by pastSwing. */
+	private void turnHanging(Island is, double px, double py, double pz, double turn) {
+		double nx = backX, ny = backY, nz = backZ;
+		double cos = Math.cos(turn), sin = Math.sin(turn);
+		double hs = Math.sin(turn / 2.0), hc = Math.cos(turn / 2.0);
+		double rx = nx * hs, ry = ny * hs, rz = nz * hs;
+		for (Body c : is.bodies) {
+			if (!hanging[c.index] || c.im == 0.0) {
+				continue;
+			}
+			double ox = c.x - px, oy = c.y - py, oz = c.z - pz, dot = nx * ox + ny * oy + nz * oz;
+			double cx = ny * oz - nz * oy, cy = nz * ox - nx * oz, cz = nx * oy - ny * ox;
+			c.x = px + ox * cos + cx * sin + nx * dot * (1.0 - cos);
+			c.y = py + oy * cos + cy * sin + ny * dot * (1.0 - cos);
+			c.z = pz + oz * cos + cz * sin + nz * dot * (1.0 - cos);
+			double qx = hc * c.qx + rx * c.qw + ry * c.qz - rz * c.qy;
+			double qy = hc * c.qy + ry * c.qw + rz * c.qx - rx * c.qz;
+			double qz = hc * c.qz + rz * c.qw + rx * c.qy - ry * c.qx;
+			double qw = hc * c.qw - rx * c.qx - ry * c.qy - rz * c.qz;
+			double n = 1.0 / Math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+			c.qx = qx * n;
+			c.qy = qy * n;
+			c.qz = qz * n;
+			c.qw = qw * n;
+			c.refresh();
+			c.updateBounds(0.0);
+		}
+	}
+
+	/** How far, in radians, a ball joint's limb is swung past its stop, measured square to the rim of its range. */
+	private double pastSwing(Joint j) {
+		Body a = j.a, b = j.b;
+		a.refresh();
+		b.refresh();
+		double tax = a.r00 * j.tax + a.r01 * j.tay + a.r02 * j.taz, tay = a.r10 * j.tax + a.r11 * j.tay + a.r12 * j.taz, taz = a.r20 * j.tax + a.r21 * j.tay + a.r22 * j.taz;
+		double tbx = b.r00 * j.tbx + b.r01 * j.tby + b.r02 * j.tbz, tby = b.r10 * j.tbx + b.r11 * j.tby + b.r12 * j.tbz, tbz = b.r20 * j.tbx + b.r21 * j.tby + b.r22 * j.tbz;
+		double cx = tay * tbz - taz * tby, cy = taz * tbx - tax * tbz, cz = tax * tby - tay * tbx;
+		double sin = Math.sqrt(cx * cx + cy * cy + cz * cz);
+		if (sin < 1.0e-9) {
+			return 0.0;
+		}
+		double swing = Math.atan2(sin, tax * tbx + tay * tby + taz * tbz);
+		double sax = a.r00 * j.sax + a.r01 * j.say + a.r02 * j.saz, say = a.r10 * j.sax + a.r11 * j.say + a.r12 * j.saz, saz = a.r20 * j.sax + a.r21 * j.say + a.r22 * j.saz;
+		double e2x = tay * saz - taz * say, e2y = taz * sax - tax * saz, e2z = tax * say - tay * sax;
+		double c1 = (cx * sax + cy * say + cz * saz) / sin, c2 = (cx * e2x + cy * e2y + cz * e2z) / sin;
+		double l1 = Math.max(1.0e-3, c1 >= 0.0 ? j.swing1Hi : -j.swing1Lo), l2 = Math.max(1.0e-3, c2 >= 0.0 ? j.swing2Hi : -j.swing2Lo);
+		double limit = 1.0 / Math.sqrt(c1 * c1 / (l1 * l1) + c2 * c2 / (l2 * l2));
+		if (swing <= limit) {
+			return 0.0;
+		}
+		backX = cx / sin;
+		backY = cy / sin;
+		backZ = cz / sin;
+		// How far past square to the rim, as the stop itself measures it (see prepareJoint). Towards the middle alone, a
+		// leg three degrees past the narrow side of its range read as ten, and was hauled in along the rim: it kicked.
+		double g1 = c1 / (l1 * l1), g2 = c2 / (l2 * l2), gt = c1 * c2 * (1.0 / (l2 * l2) - 1.0 / (l1 * l1));
+		backRate = limit * limit * Math.sqrt(g1 * g1 + g2 * g2 + gt * gt);
+		return (swing - limit) / backRate;
+	}
+
 	/** A knee or an elbow further past its stop than this, in radians, is turned back (see projectHinge). */
-	static final double PROJECT_ANGLE = Math.toRadians(6.0);
-	/** How far it is turned back in one step at most: 180 degrees a second, a quick but no sudden move. */
-	private static final double PROJECT_TURN = Math.toRadians(3.0);
+	static final double PROJECT_ANGLE = Math.toRadians(3.0);
+	/** How far it is turned back in one step at most: 360 degrees a second, a quick but no sudden move. */
+	private static final double PROJECT_TURN = Math.toRadians(6.0);
 
 	/**
 	 * Turns a knee or an elbow that is far past its stop back towards it, a little each step. The stop is a soft limit,
@@ -399,10 +738,19 @@ public final class PhysicsWorld {
 		double sbx = b.r00 * j.sbx + b.r01 * j.sby + b.r02 * j.sbz, sby = b.r10 * j.sbx + b.r11 * j.sby + b.r12 * j.sbz, sbz = b.r20 * j.sbx + b.r21 * j.sby + b.r22 * j.sbz;
 		double angle = Joint.unwrap(angleBetween(sax, say, saz, sbx, sby, sbz, tax, tay, taz), j.lo, j.hi);
 		double past = angle > j.hi ? angle - j.hi : angle < j.lo ? angle - j.lo : 0.0;
-		if (Math.abs(past) <= PROJECT_ANGLE) {
+		// Where it may be left this step: past the threshold only as far as it was left last step, less one step's turn.
+		// What this step itself added is taken back at once (that undoes a move nobody has seen yet); only a limb that
+		// was already lying far past is turned back slowly. With the slow turn alone, a knee flicked against the floor as
+		// its body bounced went from 3 to 25.7 degrees past its stop in one step (KneeLandingTest).
+		// A body built posed with a limb already past its stop has it turned back slowly from there.
+		double before = Double.isNaN(j.projectedPast) ? Math.abs(past) : j.projectedPast;
+		double allowed = Math.max(PROJECT_ANGLE, before - PROJECT_TURN);
+		if (Math.abs(past) <= allowed) {
+			j.projectedPast = Math.abs(past);
 			return;
 		}
-		double turn = -Math.signum(past) * Math.min(Math.abs(past) - PROJECT_ANGLE, PROJECT_TURN);
+		j.projectedPast = allowed;
+		double turn = -Math.signum(past) * (Math.abs(past) - allowed);
 		// B turns about the axis through the joint's anchor (in A), and keeps no spin further past the stop.
 		double pax = a.r00 * j.ax + a.r01 * j.ay + a.r02 * j.az, pay = a.r10 * j.ax + a.r11 * j.ay + a.r12 * j.az, paz = a.r20 * j.ax + a.r21 * j.ay + a.r22 * j.az;
 		double px = a.x + pax, py = a.y + pay, pz = a.z + paz;
@@ -458,7 +806,7 @@ public final class PhysicsWorld {
 				continue;
 			}
 			for (Joint j : is.joints) {
-				if (!j.broken) {
+				if (!j.idle()) {
 					solveJoint(j, useBias, invH);
 				}
 			}
@@ -467,6 +815,27 @@ public final class PhysicsWorld {
 		for (int i = 0; i < contactCount; i++) {
 			solveContact(contacts[i], useBias, invH);
 		}
+		// Except at a knee or an elbow against its stop: there the floor pinned the lower leg and the heavy body above
+		// folded the joint far past its stop on landing. Those joints are solved again after the floor, and the floor
+		// once more after them.
+		boolean again = false;
+		for (int i = 0; i < n; i++) {
+			Island is = islands.get(i);
+			if (is.failed || is.asleep) {
+				continue;
+			}
+			for (Joint j : is.joints) {
+				if (!j.idle() && (j.type == Joint.Type.HINGE ? j.limit1.active || j.limit2.active : j.limit1.active && j.limit1.c < -RESOLVE_SWING)) {
+					solveJoint(j, useBias, invH);
+					again = true;
+				}
+			}
+		}
+		if (again) {
+			for (int i = 0; i < contactCount; i++) {
+				solveContact(contacts[i], useBias, invH);
+			}
+		}
 	}
 
 	private void prepare(Island is) {
@@ -474,6 +843,9 @@ public final class PhysicsWorld {
 		is.maxX = is.maxY = is.maxZ = -Double.MAX_VALUE;
 		is.maxSpeed = 0.0;
 		for (Body b : is.bodies) {
+			if (b.resting && b.stirred()) {
+				is.wake(b.index);
+			}
 			b.lastX = b.x;
 			b.lastY = b.y;
 			b.lastZ = b.z;
@@ -481,6 +853,15 @@ public final class PhysicsWorld {
 			b.lastQy = b.qy;
 			b.lastQz = b.qz;
 			b.lastQw = b.qw;
+			if (b.gone) {
+				// Vanished on its own (see Island.vanish): it has no weight to solve for, and no space it takes up.
+				b.im = b.iix = b.iiy = b.iiz = 0.0;
+				b.vx = b.vy = b.vz = b.wx = b.wy = b.wz = 0.0;
+				b.refresh();
+				b.minX = b.minY = b.minZ = Double.MAX_VALUE;
+				b.maxX = b.maxY = b.maxZ = -Double.MAX_VALUE;
+				continue;
+			}
 			double weight = b.heldWeight * b.driveWeight;
 			b.im = b.invMass / weight;
 			b.iix = b.invIx / weight;
@@ -496,34 +877,54 @@ public final class PhysicsWorld {
 			is.maxZ = Math.max(is.maxZ, b.maxZ);
 			is.maxSpeed = Math.max(is.maxSpeed, b.speed());
 		}
+		is.measure();
 	}
 
 	// ---- Finding contacts ----
 
 	private void worldContacts(Island is) {
-		BoxBuffer boxes = is.statics;
+		for (Island.Region region : is.regions) {
+			BoxBuffer boxes = region.statics;
+			if (colliders == null) {
+				boxes.clear();
+				continue;
+			}
+			if (region.boxStamp != worldStamp || region.minX < region.boxMinX || region.minY < region.boxMinY || region.minZ < region.boxMinZ
+					|| region.maxX > region.boxMaxX || region.maxY > region.boxMaxY || region.maxZ > region.boxMaxZ) {
+				region.boxStamp = worldStamp;
+				region.boxMinX = region.minX - BOX_PAD;
+				region.boxMinY = region.minY - BOX_PAD;
+				region.boxMinZ = region.minZ - BOX_PAD;
+				region.boxMaxX = region.maxX + BOX_PAD;
+				region.boxMaxY = region.maxY + BOX_PAD;
+				region.boxMaxZ = region.maxZ + BOX_PAD;
+				boxes.clear();
+				colliders.collect(region.boxMinX, region.boxMinY, region.boxMinZ, region.boxMaxX, region.boxMaxY, region.boxMaxZ, boxes);
+				boxes.joinStacks();
+			}
+		}
 		if (colliders == null) {
-			boxes.clear();
 			return;
 		}
-		if (is.boxStamp != worldStamp || is.minX < is.boxMinX || is.minY < is.boxMinY || is.minZ < is.boxMinZ
-				|| is.maxX > is.boxMaxX || is.maxY > is.boxMaxY || is.maxZ > is.boxMaxZ) {
-			is.boxStamp = worldStamp;
-			is.boxMinX = is.minX - BOX_PAD;
-			is.boxMinY = is.minY - BOX_PAD;
-			is.boxMinZ = is.minZ - BOX_PAD;
-			is.boxMaxX = is.maxX + BOX_PAD;
-			is.boxMaxY = is.maxY + BOX_PAD;
-			is.boxMaxZ = is.maxZ + BOX_PAD;
-			boxes.clear();
-			colliders.collect(is.boxMinX, is.boxMinY, is.boxMinZ, is.boxMaxX, is.boxMaxY, is.boxMaxZ, boxes);
-			boxes.joinStacks();
-		}
-		double[] d = boxes.data;
 		for (Body b : is.bodies) {
+			if (b.resting) {
+				// A block broken under it, or placed into it, sets it moving again.
+				Island.Region region = is.regionOf(b.index);
+				if (Double.isNaN(b.restSolid)) {
+					b.restSolid = solidRound(region.statics, b);
+					b.restStamp = region.boxStamp;
+				} else if (b.restStamp != region.boxStamp) {
+					b.restStamp = region.boxStamp;
+					if (Math.abs(solidRound(region.statics, b) - b.restSolid) > 1.0e-6) {
+						is.still[is.groups()[b.index]] = 0.0;
+					}
+				}
+			}
 			if (b.im == 0.0) {
 				continue;
 			}
+			BoxBuffer boxes = is.regionOf(b.index).statics;
+			double[] d = boxes.data;
 			col.setA(b);
 			for (int k = 0, at = 0; k < boxes.count; k++, at += BoxBuffer.STRIDE) {
 				if (b.minX > d[at + 3] || b.maxX < d[at] || b.minY > d[at + 4] || b.maxY < d[at + 1]
@@ -547,11 +948,38 @@ public final class PhysicsWorld {
 					touching = !covered(boxes, b.x, d[at + 4] + 0.01, b.z) && col.collideUpward(b.margin);
 				}
 				if (touching) {
-					addContacts(b, ground, Math.sqrt(b.friction * d[at + 6]), Math.max(b.restitution, d[at + 7]));
+					double friction = Math.sqrt(b.friction * d[at + 6]);
+					if (b.flowY != 0.0 && Math.abs(col.ny) < 0.5) {
+						// A part in a bubble column barely grips the walls: the bubbles carry it along them. A living
+						// zombie gone limp in a shaft one block wide, its arms straight out, wedged across it and stayed
+						// under (16 of 300 in a probe).
+						friction *= WALL_GRIP_IN_BUBBLES;
+					}
+					addContacts(b, ground, friction, Math.max(b.restitution, d[at + 7]));
 				}
 			}
 		}
 	}
+
+	/**
+	 * A number that changes when the fixed boxes inside a part's bounds do: how much of them there is and where, summed
+	 * over the boxes cut to the bounds, so that it makes no difference whether two stacked blocks come as one box.
+	 */
+	private static double solidRound(BoxBuffer boxes, Body b) {
+		double[] d = boxes.data;
+		double sum = 0.0;
+		for (int k = 0, at = 0; k < boxes.count; k++, at += BoxBuffer.STRIDE) {
+			double x0 = Math.max(b.minX, d[at]), y0 = Math.max(b.minY, d[at + 1]), z0 = Math.max(b.minZ, d[at + 2]);
+			double x1 = Math.min(b.maxX, d[at + 3]), y1 = Math.min(b.maxY, d[at + 4]), z1 = Math.min(b.maxZ, d[at + 5]);
+			if (x1 > x0 && y1 > y0 && z1 > z0) {
+				sum += (x1 - x0) * (y1 - y0) * (z1 - z0) * (1.0 + 3.1 * (x0 + x1 - 2.0 * b.x) + 5.7 * (y0 + y1 - 2.0 * b.y) + 7.3 * (z0 + z1 - 2.0 * b.z));
+			}
+		}
+		return sum;
+	}
+
+	/** How much of a wall's grip a part in a bubble column keeps. */
+	private static final double WALL_GRIP_IN_BUBBLES = 0.1;
 
 	/** Whether the contacts just found are all within a little of the top of a box. */
 	private boolean onTopEdge(double top) {
@@ -625,18 +1053,23 @@ public final class PhysicsWorld {
 	 * was broken, or one was placed into it. The owner calls this now and then for sleeping ragdolls and wakes them.
 	 */
 	public boolean worldChanged(Island is) {
-		if (colliders == null || is.boxStamp == Long.MIN_VALUE) {
+		if (colliders == null) {
 			return false;
 		}
-		probe.clear();
-		colliders.collect(is.boxMinX, is.boxMinY, is.boxMinZ, is.boxMaxX, is.boxMaxY, is.boxMaxZ, probe);
-		probe.joinStacks();
-		if (probe.count != is.statics.count) {
-			return true;
-		}
-		for (int i = 0, n = probe.count * BoxBuffer.STRIDE; i < n; i++) {
-			if (probe.data[i] != is.statics.data[i]) {
+		for (Island.Region region : is.regions) {
+			if (region.boxStamp == Long.MIN_VALUE) {
+				continue;
+			}
+			probe.clear();
+			colliders.collect(region.boxMinX, region.boxMinY, region.boxMinZ, region.boxMaxX, region.boxMaxY, region.boxMaxZ, probe);
+			probe.joinStacks();
+			if (probe.count != region.statics.count) {
 				return true;
+			}
+			for (int i = 0, n = probe.count * BoxBuffer.STRIDE; i < n; i++) {
+				if (probe.data[i] != region.statics.data[i]) {
+					return true;
+				}
 			}
 		}
 		return false;
@@ -649,6 +1082,9 @@ public final class PhysicsWorld {
 			next:
 			for (int j = i + 1; j < bodies.length; j++) {
 				Body b = bodies[j];
+				if (a.resting && b.resting) {
+					continue;
+				}
 				boolean near = a.overlaps(b);
 				if (a.untilApart.length > 0 && Island.waitingApart(a, j)) {
 					// Started inside each other: they collide only past the depth they may still be inside each other,
@@ -902,7 +1338,7 @@ public final class PhysicsWorld {
 
 	private static void remember(Contact c) {
 		Body a = c.a;
-		if (c.n.acc <= 0.0 || a.island == null || a.island.asleep) {
+		if (c.n.acc <= 0.0 || a.island == null || a.island.asleep || a.resting) {
 			return;
 		}
 		if (a.heldCount == a.heldWith.length) {
@@ -1363,7 +1799,9 @@ public final class PhysicsWorld {
 	}
 
 	private void finish(Island is) {
-		boolean quiet = true;
+		boolean quiet = true, apart = is.apart();
+		int[] group = is.groups();
+		boolean[] moved = apart ? new boolean[is.bodies.length] : null;
 		double maxLin2 = maxLinearSpeed * maxLinearSpeed, maxAng2 = maxAngularSpeed * maxAngularSpeed;
 		for (Body b : is.bodies) {
 			double sum = b.x + b.y + b.z + b.qx + b.qy + b.qz + b.qw + b.vx + b.vy + b.vz + b.wx + b.wy + b.wz;
@@ -1394,7 +1832,35 @@ public final class PhysicsWorld {
 			double turned = 2.0 * Math.sqrt(Math.max(0.0, 1.0 - dot * dot));
 			if (mx * mx + my * my + mz * mz > sleepDistance * sleepDistance || turned > sleepAngle) {
 				quiet = false;
+				if (apart) {
+					moved[group[b.index]] = true;
+				}
 			}
+		}
+		if (apart) {
+			// Each piece on its own (see Island.rest): the body sleeps once all of them lie still.
+			is.quiet = 0.0;
+			quiet = true;
+			for (int i = 0; i < group.length; i++) {
+				Body b = is.bodies[i];
+				if (moved[group[i]]) {
+					b.sx = b.x;
+					b.sy = b.y;
+					b.sz = b.z;
+					b.sqx = b.qx;
+					b.sqy = b.qy;
+					b.sqz = b.qz;
+					b.sqw = b.qw;
+				}
+				if (group[i] == i) {
+					is.still[i] = moved[i] ? 0.0 : is.still[i] + STEP;
+					quiet &= b.gone || is.still[i] >= sleepDelay;
+				}
+			}
+			if (quiet) {
+				sleep(is);
+			}
+			return;
 		}
 		if (!quiet) {
 			is.quiet = 0.0;
@@ -1411,18 +1877,24 @@ public final class PhysicsWorld {
 		}
 		is.quiet += STEP;
 		if (is.quiet >= sleepDelay) {
-			is.asleep = true;
-			for (Body b : is.bodies) {
-				b.vx = b.vy = b.vz = b.wx = b.wy = b.wz = 0.0;
-				b.im = b.iix = b.iiy = b.iiz = 0.0;
-				b.lastX = b.x;
-				b.lastY = b.y;
-				b.lastZ = b.z;
-				b.lastQx = b.qx;
-				b.lastQy = b.qy;
-				b.lastQz = b.qz;
-				b.lastQw = b.qw;
-				b.refresh();
+			sleep(is);
+		}
+	}
+
+	private static void sleep(Island is) {
+		is.asleep = true;
+		for (Body b : is.bodies) {
+			b.vx = b.vy = b.vz = b.wx = b.wy = b.wz = 0.0;
+			b.im = b.iix = b.iiy = b.iiz = 0.0;
+			b.lastX = b.x;
+			b.lastY = b.y;
+			b.lastZ = b.z;
+			b.lastQx = b.qx;
+			b.lastQy = b.qy;
+			b.lastQz = b.qz;
+			b.lastQw = b.qw;
+			b.refresh();
+			if (!b.gone) {
 				b.updateBounds(0.0);
 			}
 		}

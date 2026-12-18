@@ -8,7 +8,8 @@ import java.util.function.Supplier;
 
 /**
  * Ragdoll Deaths' settings where the death bodies are simulated, on either side: the one place a server that runs the
- * corpses (Ragdoll Stuff) reads them from, so every corpse follows Ragdoll Deaths' settings and never Ragdoll Stuff's.
+ * corpses (Ragdoll Stuff) reads them from, so every corpse follows Ragdoll Deaths' settings and never Ragdoll Stuff's
+ * (those are for its living ragdolls).
  *
  * <p>In the game (single player too) they are Ragdoll Deaths' live settings, so a change on its settings screen applies
  * at once. On a dedicated server, where Ragdoll Deaths has no screen, they are read from the server's own

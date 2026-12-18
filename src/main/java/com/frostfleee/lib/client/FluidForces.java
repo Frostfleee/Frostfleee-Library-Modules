@@ -66,8 +66,13 @@ final class FluidForces {
 	boolean apply(PhysicsRagdoll ragdoll, RagdollConfig config) {
 		Level level = ragdoll.entity.level();
 		boolean any = false, inLava = false;
+		int[] groups = ragdoll.island.groups();
+		boolean[] pieceInLava = new boolean[ragdoll.bodies.length];
 		for (int i = 0; i < ragdoll.bodies.length; i++) {
 			Body body = ragdoll.bodies[i];
+			if (body.gone) {
+				continue;
+			}
 			sample(level, body);
 			if (submerged <= 0.0) {
 				body.lift = GRAVITY * mediumLift * inMedium;
@@ -85,6 +90,7 @@ final class FluidForces {
 			}
 			any = true;
 			inLava |= lava;
+			pieceInLava[groups[i]] |= lava;
 			if (ragdoll.wet == null) {
 				ragdoll.wet = new boolean[ragdoll.bodies.length];
 			}
@@ -99,7 +105,7 @@ final class FluidForces {
 				}
 				ragdoll.burnt[i] = true;
 			}
-			double floats = lava ? lavaFloat(ragdoll, config) : waterFloat(ragdoll.roles[i], i == ragdoll.torso, config);
+			double floats = lava ? DeathFluids.lavaFloat(ragdoll.lavaTicks[i], config) : waterFloat(ragdoll.roles[i], i == ragdoll.torso, config);
 			body.lift = GRAVITY * floats * submerged;
 			double speed = Math.sqrt((body.vx - flowX) * (body.vx - flowX) + (body.vy - flowY) * (body.vy - flowY) + (body.vz - flowZ) * (body.vz - flowZ));
 			body.fluidDrag = (lava ? LAVA_DRAG + LAVA_SPEED_DRAG * speed : WATER_DRAG + WATER_SPEED_DRAG * speed) * submerged;
@@ -108,7 +114,9 @@ final class FluidForces {
 			body.flowY = flowY;
 			body.flowZ = flowZ;
 		}
-		ragdoll.lavaTicks = inLava ? ragdoll.lavaTicks + 1 : 0;
+		for (int i = 0; i < groups.length; i++) {
+			ragdoll.lavaTicks[i] = pieceInLava[groups[i]] ? ragdoll.lavaTicks[i] + 1 : 0;
+		}
 		// Lava burns a body black, and it stays black wherever it ends up afterwards.
 		ragdoll.charred |= inLava;
 		if (inLava && PhysicsHost.INSTANCE.scorchTurn()) {
@@ -117,24 +125,22 @@ final class FluidForces {
 		return any;
 	}
 
-	/** Whether the body is in water or lava that is moving it: a sleeping body there has to wake. */
-	boolean moving(PhysicsRagdoll ragdoll) {
+	/** Wakes the pieces of a sleeping body (all of it, if it is whole) that are in water or lava that moves them. */
+	void wakeWhereFlowing(PhysicsRagdoll ragdoll) {
 		Level level = ragdoll.entity.level();
-		for (Body body : ragdoll.bodies) {
-			sample(level, body);
+		for (int i = 0; i < ragdoll.bodies.length; i++) {
+			if (ragdoll.bodies[i].gone) {
+				continue;
+			}
+			sample(level, ragdoll.bodies[i]);
 			if (submerged > 0.0 && (flowX != 0.0 || flowY != 0.0 || flowZ != 0.0)) {
-				return true;
+				ragdoll.island.wake(i);
 			}
 		}
-		return false;
 	}
 
 	private static double waterFloat(JointRole role, boolean torso, RagdollConfig config) {
 		return DeathFluids.waterFloat(role, torso, config);
-	}
-
-	private static double lavaFloat(PhysicsRagdoll ragdoll, RagdollConfig config) {
-		return DeathFluids.lavaFloat(ragdoll.lavaTicks, config);
 	}
 
 	/**

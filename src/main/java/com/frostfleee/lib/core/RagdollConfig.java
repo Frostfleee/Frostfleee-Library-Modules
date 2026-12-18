@@ -80,6 +80,19 @@ public final class RagdollConfig {
 	public boolean impactParticles = true;
 	/** Off by default: a spray of blood from the killing blow, drips, and a splatter on a hard landing. */
 	public boolean blood = false;
+	/**
+	 * Off by default: at every death the head, arms and legs come off the body and lie loose until it goes (with blood
+	 * from the cuts when Blood is on). Corpses a server runs (Ragdoll Stuff) follow the server's setting.
+	 */
+	public boolean dismemberment = false;
+
+	/**
+	 * Whether bodies get knees and elbows: Knees and Elbows on and Dismemberment off. A limb that comes off goes as one
+	 * piece, so with Dismemberment on Knees and Elbows has no effect.
+	 */
+	public boolean bends() {
+		return kneesAndElbows && !dismemberment;
+	}
 	/** Living players and mobs that walk into a physics body push it along. The body never pushes back. */
 	public boolean pushBodies = true;
 	/**

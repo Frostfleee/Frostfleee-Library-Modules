@@ -50,8 +50,34 @@ class RagdollMessagesTest {
 		assertEquals(2.5F, grab.readFloat());
 		assertEquals(RagdollMessages.TOGGLE, RagdollMessages.read(RagdollMessages.toggle()).readByte());
 		assertEquals(RagdollMessages.DROP, RagdollMessages.read(RagdollMessages.drop()).readByte());
+		DataInputStream cut = RagdollMessages.read(RagdollMessages.cut(12, new int[] {1, 2, 4}));
+		assertEquals(RagdollMessages.CUT, cut.readByte());
+		assertEquals(12, cut.readInt());
+		assertEquals(3, cut.readUnsignedShort());
+		assertEquals(1, cut.readUnsignedShort());
+		assertEquals(2, cut.readUnsignedShort());
+		assertEquals(4, cut.readUnsignedShort());
 		DataInputStream end = RagdollMessages.read(RagdollMessages.end(11));
 		assertEquals(RagdollMessages.END, end.readByte());
 		assertEquals(11, end.readInt());
+	}
+
+	@Test
+	void whichPartsAreJoinedAndWhoHoldsEachComesThrough() throws Exception {
+		DataInputStream apart = RagdollMessages.read(RagdollMessages.apart(12, new int[] {0, 1, 1, RagdollMessages.GONE}));
+		assertEquals(RagdollMessages.APART, apart.readByte());
+		assertEquals(12, apart.readInt());
+		assertArrayEquals(new int[] {0, 1, 1, RagdollMessages.GONE}, RagdollMessages.readApart(apart));
+		DataInputStream held = RagdollMessages.read(RagdollMessages.held(12, 7, new int[] {-1, 7, 9}));
+		assertEquals(RagdollMessages.HELD, held.readByte());
+		assertEquals(12, held.readInt());
+		assertEquals(7, held.readInt());
+		assertArrayEquals(new int[] {-1, 7, 9}, RagdollMessages.readHolders(held));
+		// A server whose library names one holder for the whole body.
+		DataInputStream whole = RagdollMessages.read(RagdollMessages.held(12, 7));
+		whole.readByte();
+		whole.readInt();
+		assertEquals(7, whole.readInt());
+		assertEquals(null, RagdollMessages.readHolders(whole));
 	}
 }

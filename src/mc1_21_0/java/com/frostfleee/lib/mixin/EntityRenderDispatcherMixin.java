@@ -58,6 +58,16 @@ abstract class EntityRenderDispatcherMixin {
 		poseStack.popPose();
 	}
 
+	// A corpse burns with its own flames (see CorpseFire), not the entity's.
+	@WrapOperation(method = RENDER, at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/Entity;displayFireAnimation()Z"))
+	private boolean frostfleeelib$corpseFlames(Entity entity, Operation<Boolean> original) {
+		LivingEntityRenderState state = RagdollStates.current;
+		if (state != null && state.entity == entity && state.onFire != null) {
+			return state.onFire;
+		}
+		return original.call(entity);
+	}
+
 	// The shadow is the entity's, under where it stands; a ragdoll body lies somewhere else, so it has none.
 	@WrapOperation(method = RENDER, at = @At(value = "INVOKE",
 			target = "Lnet/minecraft/client/renderer/entity/EntityRenderDispatcher;renderShadow(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;Lnet/minecraft/world/entity/Entity;FFLnet/minecraft/world/level/LevelReader;F)V"))

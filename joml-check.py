@@ -25,19 +25,70 @@ def oldest_game_version(label):
     return first[:-2] if first.endswith(".x") else first
 
 
+# Game versions no build of this machine set up (Loom's cache only has the ones some jar was built against, and is
+# rebuilt now and then) are read from Mojang instead, and kept here.
+OWN_CACHE = GRADLE / "joml-check"
+MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+
+
+def fetch(url, sha1=None):
+    """The bytes at a URL, checked against their SHA-1 when it is known."""
+    import hashlib
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "joml-check"})
+    with urllib.request.urlopen(req, timeout=60) as response:
+        data = response.read()
+    if sha1 and hashlib.sha1(data).hexdigest() != sha1:
+        raise RuntimeError(f"{url}: SHA-1 does not match")
+    return data
+
+
+def version_file(game):
+    """The game's version file: Loom's copy, else the one kept here, else Mojang's (then kept here)."""
+    loom = GRADLE / "fabric-loom" / game / "mojang_minecraft_info.json"
+    if loom.is_file():
+        return loom.read_text(encoding="utf-8", errors="replace")
+    own = OWN_CACHE / (game + ".json")
+    if not own.is_file():
+        import json
+        try:
+            manifest = json.loads(fetch(MANIFEST))
+            entry = next((v for v in manifest["versions"] if v["id"] == game), None)
+            if entry is None:
+                return None
+            data = fetch(entry["url"], entry.get("sha1"))
+        except Exception as e:
+            print(f"(could not read Minecraft {game}'s version file from Mojang: {e})")
+            return None
+        OWN_CACHE.mkdir(parents=True, exist_ok=True)
+        own.write_bytes(data)
+    return own.read_text(encoding="utf-8", errors="replace")
+
+
 def joml_of(game):
-    for info in (GRADLE / "fabric-loom" / game / "mojang_minecraft_info.json",):
-        if info.is_file():
-            m = re.search(r"org\.joml:joml:([0-9.]+)", info.read_text(encoding="utf-8", errors="replace"))
-            if m:
-                return m.group(1)
-    return None
+    text = version_file(game)
+    m = re.search(r"org\.joml:joml:([0-9.]+)", text) if text else None
+    return m.group(1) if m else None
 
 
-def joml_jar(version):
+def joml_jar(version, game):
     for jar in (GRADLE / "modules-2" / "files-2.1" / "org.joml" / "joml" / version).glob("*/joml-" + version + ".jar"):
         return str(jar)
-    return None
+    own = OWN_CACHE / ("joml-" + version + ".jar")
+    if own.is_file():
+        return str(own)
+    # The game's own copy, from where its version file says the game downloads it.
+    import json
+    try:
+        library = next(l for l in json.loads(version_file(game))["libraries"] if l["name"] == "org.joml:joml:" + version)
+        artifact = library["downloads"]["artifact"]
+        data = fetch(artifact["url"], artifact.get("sha1"))
+    except Exception as e:
+        print(f"(could not download JOML {version} for Minecraft {game}: {e})")
+        return None
+    OWN_CACHE.mkdir(parents=True, exist_ok=True)
+    own.write_bytes(data)
+    return str(own)
 
 
 def unpack(jar, out):
@@ -116,9 +167,9 @@ def main():
         label = jar.stem.split(" - ", 1)[1].split(" ", 1)[1]
         game = oldest_game_version(label)
         jv = joml_of(game)
-        path = joml_jar(jv) if jv else None
+        path = joml_jar(jv, game) if jv else None
         if not path:
-            problems.append(f"{jar.name}: no JOML found for Minecraft {game} (its version file or JOML jar is not in the Gradle cache)")
+            problems.append(f"{jar.name}: no JOML found for Minecraft {game} (its version file or JOML jar is neither in the Gradle cache nor readable from Mojang)")
             continue
         joml = jomls.setdefault(path, Joml(path))
         tmp = tempfile.mkdtemp()

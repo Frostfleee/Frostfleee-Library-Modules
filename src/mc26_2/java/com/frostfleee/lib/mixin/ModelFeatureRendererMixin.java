@@ -16,7 +16,7 @@ abstract class ModelFeatureRendererMixin {
 			at = @At(value = "INVOKE", target = "Lnet/minecraft/client/model/Model;setupAnim(Ljava/lang/Object;)V", shift = At.Shift.AFTER))
 	// The submit is taken as a local: the method has more parameters in some versions than in others.
 	private void frostfleeelib$poseJoints(CallbackInfo ci, @Local(argsOnly = true) ModelFeatureRenderer.Submit<?> submit) {
-		if (!PhysicsPoseApplier.apply(submit.model(), submit.state(), submit.pose().pose())) {
+		if (!PhysicsPoseApplier.drawBatched(submit.model(), submit.state(), submit.pose().pose(), submit.renderType())) {
 			JointApplier.apply(submit.model(), submit.state());
 		}
 		com.frostfleee.lib.client.BodyOutline.capture(submit.model(), submit.state(), submit.pose().pose());

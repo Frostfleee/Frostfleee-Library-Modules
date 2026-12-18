@@ -39,6 +39,9 @@ final class BodyPushing {
 		double minX = Double.MAX_VALUE, minY = Double.MAX_VALUE, minZ = Double.MAX_VALUE;
 		double maxX = -Double.MAX_VALUE, maxY = -Double.MAX_VALUE, maxZ = -Double.MAX_VALUE;
 		for (Body b : bodies) {
+			if (b.gone) {
+				continue;
+			}
 			double r = radius(b);
 			minX = Math.min(minX, b.x - r);
 			minY = Math.min(minY, b.y - r);
@@ -55,14 +58,13 @@ final class BodyPushing {
 
 	/**
 	 * Pushes the body's parts out of every walker found this tick, each where it is at {@code along} (0 to 1) through
-	 * the tick; wakes the body if anything moved it.
+	 * the tick; wakes the body (of one in pieces, those walked into) if anything moved it.
 	 */
 	static void push(PhysicsRagdoll ragdoll, double along) {
 		List<LivingEntity> walkers = ragdoll.walkers;
 		if (walkers == null || walkers.isEmpty()) {
 			return;
 		}
-		boolean pushed = false;
 		for (LivingEntity walker : walkers) {
 			AABB box = walker.getBoundingBox();
 			// How the walker moved over the last tick, in blocks per second, and where it is at this point of the tick.
@@ -76,7 +78,11 @@ final class BodyPushing {
 			double wx = stepX * 20.0, wz = stepZ * 20.0;
 			double cx = (box.minX + box.maxX) * 0.5 - stepX * (1.0 - along), cz = (box.minZ + box.maxZ) * 0.5 - stepZ * (1.0 - along);
 			double halfWidth = (box.maxX - box.minX) * 0.5;
-			for (Body b : ragdoll.bodies) {
+			for (int i = 0; i < ragdoll.bodies.length; i++) {
+				Body b = ragdoll.bodies[i];
+				if (b.gone) {
+					continue;
+				}
 				double r = radius(b);
 				// Above the walker's feet (a part it stands on is left alone) and below the top of its head.
 				if (b.y + r < box.minY + 0.2 || b.y - r > box.maxY) {
@@ -104,12 +110,11 @@ final class BodyPushing {
 				if (now < wanted) {
 					b.vx += (wanted - now) * nx;
 					b.vz += (wanted - now) * nz;
-					pushed = true;
+					if (ragdoll.island.asleep) {
+						ragdoll.island.wake(i);
+					}
 				}
 			}
-		}
-		if (pushed && ragdoll.island.asleep) {
-			ragdoll.island.wake();
 		}
 	}
 

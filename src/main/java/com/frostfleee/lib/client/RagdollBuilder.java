@@ -61,6 +61,15 @@ final class RagdollBuilder {
 		final Vector3f half = new Vector3f();
 		double weight;
 		Body body;
+		/** For a rod of a resource pack's model: the pack's part that draws it (see packRods), or null. */
+		String[] rod;
+		/** The same rod's own space, middle and half size, which its body's box is laid along; null for any other piece. */
+		Matrix4f rodMatrix;
+		Vector3f rodCentre, rodHalf;
+		/** For a resource pack's model: the pose the pack's animations gave the part, which the body is built from (see socket). */
+		Rest posed;
+		/** The pack's parts this piece drives instead of its own empty one (see drawStandIns). */
+		final List<String[]> standIns = new ArrayList<>();
 	}
 
 	/**
@@ -69,6 +78,20 @@ final class RagdollBuilder {
 	 */
 	static void build(PhysicsRagdoll ragdoll, Model model, Object state, Matrix4f pose) {
 		ModelPart root = Compat.root(model);
+		// A resource pack's model is put together by its own animations, which are paused on a body: they run once here,
+		// for the pose the body is built from and keeps (see EmfCompat.animateNow).
+		if (EmfCompat.vanillaRoot(root) != null) {
+			String before = null;
+			if (SelfTest.ANY && !PACK_LOGGED.contains(EntityFilter.idOf(ragdoll.entity.getType()).replace("minecraft:", ""))) {
+				StringBuilder tree = new StringBuilder();
+				tree(root, "", tree);
+				before = tree.toString();
+			}
+			boolean posed = EmfCompat.animateNow(root);
+			if (before != null) {
+				RagdollClient.LOGGER.info("[pack model] {} posed by EMF {}, before:{}", EntityFilter.idOf(ragdoll.entity.getType()), posed, before);
+			}
+		}
 		Matrix4f rootMatrix = ModelMath.mul(new Matrix4f(pose), root);
 
 		List<Piece> pieces = new ArrayList<>();
@@ -79,9 +102,13 @@ final class RagdollBuilder {
 		// whatever this client's Knees and Elbows says. Built with knees against a server body without them, each upper
 		// half was put where the server's whole limb is, a quarter of a limb too low: a gap at the waist (2026-12-01).
 		RemoteRagdolls.Remote remote = RemoteRagdolls.of(ragdoll.entity.getId());
-		knees = remote != null && !remote.ended() ? remote.bends() : ConfigStore.get().kneesAndElbows;
+		knees = remote != null && !remote.ended() ? remote.bends() : ConfigStore.get().bends();
 		vanillaRoot = EmfCompat.vanillaRoot(root);
+		ragdoll.packModel = vanillaRoot != null;
 		collect(root, root, new String[0], rootMatrix, null, true, pieces, riders);
+		if (vanillaRoot != null) {
+			packRods(root, rootMatrix, pieces);
+		}
 		Piece torso = null;
 		for (Piece piece : pieces) {
 			if (piece.role == JointRole.BODY && piece.upper == null && (torso == null || piece.weight > torso.weight)) {
@@ -114,6 +141,9 @@ final class RagdollBuilder {
 			}
 		}
 		torso.parent = null;
+		if (vanillaRoot != null) {
+			dropUndrawn(root, rootMatrix, pieces, riders);
+		}
 
 		LivingEntity entity = ragdoll.entity;
 		double total = 0.0;
@@ -142,6 +172,10 @@ final class RagdollBuilder {
 			// A breeze's whirlwind dies with it.
 			boolean hidden = JointNames.roleOf(JointNames.tokens(path[0])) == JointRole.WIND;
 			links.add(new PhysicsRagdoll.Link(path, 0, offset(torso.body, matrix, ragdoll), Rest.of(part), Float.NaN, hidden));
+		}
+		if (vanillaRoot != null) {
+			drawStandIns(root, rootMatrix, pieces, links, ragdoll);
+			ragdoll.packPoses.put(root, packPose(root, java.util.Arrays.asList(links.toArray(PhysicsRagdoll.Link[]::new))));
 		}
 		// Each part's place is worked out from the part it hangs from, so that one has to be placed first.
 		links.sort(java.util.Comparator.comparingInt(link -> link.path().length));
@@ -172,7 +206,10 @@ final class RagdollBuilder {
 		ragdoll.roles = roles;
 		ragdoll.blow = DeathBlow.apply(entity, bodies, allJoints, roles, ConfigStore.get());
 		ragdoll.bodies = bodies;
-		if (!ragdoll.rebuilt && Blood.active(ragdoll, ConfigStore.get())) {
+		// A living body bleeds from what made it go limp; one that went limp unhurt (a player's own ragdoll key) does not.
+		boolean unhurt = remote != null && remote.living && entity.hurtTime == 0;
+		ragdoll.lastHurtTime = entity.hurtTime;
+		if (!ragdoll.rebuilt && !unhurt && Blood.active(ragdoll, ConfigStore.get())) {
 			Blood.blow(ragdoll, DeathBlow.lastStrength);
 		}
 		ragdoll.reflexes = reflexes(root, pieces, jointArray, entity);
@@ -180,8 +217,24 @@ final class RagdollBuilder {
 		// Parts that already overlap where the model puts them (a spider's eight legs meet at its body) must not be
 		// pushed apart: that would fling them. Only the joints hold those pairs together.
 		island.ignoreOverlaps();
+		if (SelfTest.ANY && vanillaRoot != null) {
+			logPackBuild(entity, root, pieces, riders);
+			checkDrawnShape(entity, root, pieces, links, ragdoll);
+		}
 		ragdoll.finishBuild(island, bodies, links.toArray(PhysicsRagdoll.Link[]::new), 0);
-		ragdoll.special = SpecialBodies.create(ragdoll, entity, DeathBlow.lastStrength, ConfigStore.get());
+		// A skeleton the server runs comes apart when the server says so (see PhysicsRagdoll.followPieces), not by the blow
+		// as this client saw it.
+		boolean served = remote != null && !remote.ended();
+		ragdoll.special = SpecialBodies.create(ragdoll, entity, served ? 0.0 : DeathBlow.lastStrength, ConfigStore.get());
+		// Dismemberment: the head, arms and legs come off. Not for the mobs that come apart their own way (a skeleton, a
+		// snow golem, a blaze), and not for a body the server runs: that one loses whatever the server's body loses.
+		if (ConfigStore.get().dismemberment && ragdoll.special == null && (remote == null || remote.ended())) {
+			ragdoll.cuts = com.frostfleee.lib.world.Dismemberment.cut(island, bodies, roles, entity.getUUID().getMostSignificantBits());
+			ragdoll.partsOff = ragdoll.cuts.length;
+			if (!ragdoll.rebuilt && Blood.active(ragdoll, ConfigStore.get())) {
+				Blood.cuts(ragdoll);
+			}
+		}
 	}
 
 	/** Gives every joint its reflexes: which part of the animation rig it is and how much weight hangs from it. */
@@ -315,7 +368,14 @@ final class RagdollBuilder {
 				boolean bends = knees && container == null && (role == JointRole.ARM || role == JointRole.LEG) && vanillaRoot == null;
 				float plane = bends ? LimbSplitter.planeOf(part) : Float.NaN;
 				LimbSplitter.Split split = Float.isNaN(plane) ? null : LimbSplitter.split(root, part, plane, role == JointRole.LEG);
-				piece = measure(childPath, part, vanilla != null ? vanilla : split == null ? part : split.upper(), role, matrix, Rest.of(part));
+				// A pack's part is shaped from the cubes the pack draws under it, where the pack puts them (its animations
+			// can move a limb's pivot and its cubes: GitHub issue 9); the vanilla part only when the pack draws nothing
+			// there (its limb is drawn elsewhere, see drawStandIns).
+			ModelPart shape = vanilla == null ? split == null ? part : split.upper() : packDraws(part, name) ? part : vanilla;
+			piece = measure(childPath, part, shape, role, matrix, Rest.of(part));
+				if (piece != null && vanillaRoot != null) {
+					piece.posed = new Rest(part.x, part.y, part.z, part.xRot, part.yRot, part.zRot, part.xScale, part.yScale, part.zScale);
+				}
 				if (piece != null) {
 					piece.parent = container;
 					piece.parentSpace = new Matrix4f(parentSpace);
@@ -339,6 +399,455 @@ final class RagdollBuilder {
 			// Inside a piece the parts follow it; inside a part that rides the torso, they follow that part.
 			collect(root, part, childPath, matrix, piece != null ? piece : container, false, pieces, riders);
 		}
+	}
+
+	/** The pack's own part for a rod, with its number (EMF_rod12). */
+	private static final java.util.regex.Pattern PACK_ROD = java.util.regex.Pattern.compile("EMF_rod_?(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+	/**
+	 * A resource pack's blaze (Entity Model Features) can draw all its rods inside one vanilla part and leave the others
+	 * empty: Fresh Animations hangs the head and twelve parts named {@code EMF_rod1} to {@code EMF_rod12} in the first
+	 * rod, so the whole blaze was one lump, two blocks wide, that never came apart. Each such part is drawn by the rod
+	 * with the same place in the count, which gets its shape. Only when some rod draws nothing where it is.
+	 */
+	private static void packRods(ModelPart root, Matrix4f rootMatrix, List<Piece> pieces) {
+		List<Piece> rods = new ArrayList<>();
+		boolean empty = false;
+		for (Piece piece : pieces) {
+			if (piece.role == JointRole.ROD && piece.path.length == 1) {
+				rods.add(piece);
+				empty |= !draws(piece.part, piece.path[0], java.util.Set.of());
+			}
+		}
+		if (!empty) {
+			return;
+		}
+		java.util.TreeMap<Integer, String[]> drawn = new java.util.TreeMap<>();
+		packRods(root, new String[0], drawn);
+		rods.sort(java.util.Comparator.comparingInt(rod -> Integer.parseInt("0" + rod.path[0].replaceAll("\\D", ""))));
+		java.util.Iterator<String[]> next = drawn.values().iterator();
+		for (Piece rod : rods) {
+			if (!next.hasNext()) {
+				break;
+			}
+			String[] path = next.next();
+			Matrix4f matrix = new Matrix4f(rootMatrix);
+			ModelPart part = root;
+			for (String name : path) {
+				part = ((ModelPartAccessor) (Object) part).frostfleeelib$children().get(name);
+				ModelMath.mul(matrix, part);
+			}
+			float[] box = {Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
+			drawnBounds(part, new Matrix4f(), "", java.util.Set.of(), true, box);
+			rod.rod = path;
+			rod.rodMatrix = matrix;
+			rod.rodCentre = new Vector3f((box[0] + box[3]) / 2.0F, (box[1] + box[4]) / 2.0F, (box[2] + box[5]) / 2.0F);
+			rod.rodHalf = new Vector3f(Math.max(box[3] - box[0], 1.0F / 16.0F) / 2.0F, Math.max(box[4] - box[1], 1.0F / 16.0F) / 2.0F, Math.max(box[5] - box[2], 1.0F / 16.0F) / 2.0F);
+			shapeFromStandIns(rod, root, rootMatrix, List.<String[]>of(path));
+			rod.weight = rod.rodHalf.x * rod.rodHalf.y * rod.rodHalf.z;
+		}
+	}
+
+	private static void packRods(ModelPart part, String[] path, java.util.TreeMap<Integer, String[]> found) {
+		for (var child : ((ModelPartAccessor) (Object) part).frostfleeelib$children().entrySet()) {
+			String[] childPath = java.util.Arrays.copyOf(path, path.length + 1);
+			childPath[path.length] = child.getKey();
+			java.util.regex.Matcher name = PACK_ROD.matcher(child.getKey());
+			if (name.matches() && draws(child.getValue(), String.join("/", childPath), java.util.Set.of())) {
+				found.putIfAbsent(Integer.parseInt(name.group(1)), childPath);
+				continue;
+			}
+			packRods(child.getValue(), childPath, found);
+		}
+	}
+
+	/**
+	 * A resource pack's model (Entity Model Features) can leave a vanilla part empty and draw that limb somewhere else:
+	 * Fresh Animations draws a creeper's, a pig's or a cow's head as {@code EMF_head2} inside the body, so it would stay
+	 * glued to the torso while the head's own body moved unseen (GitHub issue 9). For each piece whose part draws
+	 * nothing, the pack's parts named after it ({@code EMF_<name>} with any number after it), outside it and drawing
+	 * something, are driven by that piece's body instead.
+	 */
+	private static void drawStandIns(ModelPart root, Matrix4f rootMatrix, List<Piece> pieces, List<PhysicsRagdoll.Link> links, PhysicsRagdoll ragdoll) {
+		java.util.Set<String> driven = new java.util.HashSet<>();
+		for (PhysicsRagdoll.Link link : links) {
+			driven.add(String.join("/", link.path()));
+		}
+		for (Piece piece : pieces) {
+			if (piece.rod != null) {
+				driven.add(String.join("/", piece.rod));
+			}
+		}
+		for (int i = 0; i < pieces.size(); i++) {
+			Piece piece = pieces.get(i);
+			List<String[]> found = new ArrayList<>();
+			if (piece.rod != null) {
+				found.add(piece.rod);
+			} else if (!canStandIn(pieces, i) || draws(find(root, piece.path), String.join("/", piece.path), driven)) {
+				continue;
+			} else {
+				standIns(root, new String[0], piece.path[piece.path.length - 1], piece.path, driven, found);
+				keepTorsoDrawn(root, pieces, i, driven, found);
+			}
+			for (String[] path : found) {
+				Matrix4f matrix = new Matrix4f(rootMatrix);
+				ModelPart part = root;
+				for (String name : path) {
+					part = ((ModelPartAccessor) (Object) part).frostfleeelib$children().get(name);
+					ModelMath.mul(matrix, part);
+				}
+				links.add(new PhysicsRagdoll.Link(path, i, offset(piece.body, matrix, ragdoll), Rest.of(part), Float.NaN, false));
+				driven.add(String.join("/", path));
+				piece.standIns.add(path);
+			}
+		}
+	}
+
+	/**
+	 * Leaves out of a limb's stand-ins those inside the torso that are all it draws: one of the two spider models of Fresh
+	 * Animations draws its whole body under {@code EMF_head2}, so the head took it all and the torso was drawn nowhere.
+	 * There the head stays part of the torso, as the pack draws it.
+	 */
+	private static void keepTorsoDrawn(ModelPart root, List<Piece> pieces, int index, java.util.Set<String> driven, List<String[]> found) {
+		Piece torso = pieces.get(0);
+		if (index == 0 || torso.path.length == 0 || found.isEmpty()) {
+			return;
+		}
+		String torsoPath = String.join("/", torso.path);
+		if (!draws(find(root, torso.path), torsoPath, driven)) {
+			return;
+		}
+		java.util.Set<String> taken = new java.util.HashSet<>(driven);
+		for (String[] path : found) {
+			taken.add(String.join("/", path));
+		}
+		if (!draws(find(root, torso.path), torsoPath, taken)) {
+			found.removeIf(path -> startsWithPath(path, torso.path));
+		}
+	}
+
+	/** Whether the pack may draw this piece elsewhere: any limb, and a torso that is no body (a blaze's is its head). */
+	private static boolean canStandIn(List<Piece> pieces, int index) {
+		Piece piece = pieces.get(index);
+		return piece.path.length > 0 && piece.upper == null && (index > 0 || piece.role != JointRole.BODY);
+	}
+
+	/**
+	 * The pose of every part of a resource pack's model (named EMF_...) that no body drives, as the pack's animations left
+	 * it while building: the game puts every part back to its raw pose before each frame, and EMF's animations are paused
+	 * on a body, so PhysicsRagdoll.write puts these back.
+	 */
+	static List<PhysicsRagdoll.PackPart> packPose(ModelPart root, List<PhysicsRagdoll.Link> links) {
+		java.util.Set<String> driven = new java.util.HashSet<>();
+		for (PhysicsRagdoll.Link link : links) {
+			driven.add(String.join("/", link.path()));
+		}
+		List<PhysicsRagdoll.PackPart> parts = new ArrayList<>();
+		packPose(root, new String[0], driven, parts);
+		return parts;
+	}
+
+	private static void packPose(ModelPart part, String[] path, java.util.Set<String> driven, List<PhysicsRagdoll.PackPart> parts) {
+		for (var child : ((ModelPartAccessor) (Object) part).frostfleeelib$children().entrySet()) {
+			String[] childPath = java.util.Arrays.copyOf(path, path.length + 1);
+			childPath[path.length] = child.getKey();
+			ModelPart sub = child.getValue();
+			if (child.getKey().startsWith("EMF_") && !driven.contains(String.join("/", childPath))) {
+				parts.add(new PhysicsRagdoll.PackPart(childPath, new float[] {sub.x, sub.y, sub.z, sub.xRot, sub.yRot, sub.zRot, sub.xScale, sub.yScale, sub.zScale},
+						sub.visible));
+			}
+			packPose(sub, childPath, driven, parts);
+		}
+	}
+
+	/**
+	 * A resource pack's model can draw a limb nowhere near its vanilla part, under names that say nothing of it (Fresh
+	 * Animations draws a spider's eight legs inside its body, as EMF_foot_rmf and so on, and leaves the vanilla legs
+	 * empty). A piece that draws nothing and has no stand-in (see drawStandIns) gets no body: a body nobody sees would
+	 * prop the drawn one up or swing about unseen. What the pack draws then rides on the piece it is in.
+	 */
+	private static void dropUndrawn(ModelPart root, Matrix4f rootMatrix, List<Piece> pieces, List<String[]> riders) {
+		java.util.Set<String> paths = new java.util.HashSet<>();
+		for (Piece piece : pieces) {
+			paths.add(String.join("/", piece.path));
+			if (piece.rod != null) {
+				paths.add(String.join("/", piece.rod));
+			}
+		}
+		java.util.Set<String> taken = new java.util.HashSet<>(paths);
+		java.util.Set<Piece> shaped = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		for (int i = pieces.size() - 1; i >= 0; i--) {
+			Piece piece = pieces.get(i);
+			if (piece.rod != null || !canStandIn(pieces, i) || draws(find(root, piece.path), String.join("/", piece.path), paths)) {
+				continue;
+			}
+			List<String[]> found = new ArrayList<>();
+			standIns(root, new String[0], piece.path[piece.path.length - 1], piece.path, paths, found);
+			keepTorsoDrawn(root, pieces, i, paths, found);
+			if (!found.isEmpty()) {
+				shapeFromStandIns(piece, root, rootMatrix, found);
+				shaped.add(piece);
+				for (String[] path : found) {
+					taken.add(String.join("/", path));
+				}
+				continue;
+			}
+			if (i == 0) {
+				// What carries the rest stays, drawn or not.
+				continue;
+			}
+			pieces.remove(i);
+			for (Piece other : pieces) {
+				if (other.parent == piece) {
+					other.parent = piece.parent;
+				}
+				if (other.upper == piece) {
+					other.upper = null;
+				}
+			}
+			if (piece.path.length == 1) {
+				riders.add(piece.path);
+			}
+			taken.remove(String.join("/", piece.path));
+		}
+		for (Piece piece : pieces) {
+			if (!shaped.contains(piece)) {
+				shapeDrawn(root, piece, taken);
+			}
+		}
+	}
+
+	/**
+	 * A pack's piece is shaped like all it draws itself, leaving out the parts other pieces move. Its part can hold more
+	 * than its own cubes, or less: one of the crab models of AL's Spiders hangs the body, the head and the legs under
+	 * {@code body1}, and measured with its legs the torso's box sat three quarters of a block above the body drawn in
+	 * it; the same pack's scorpion hangs its stinger under the second piece of its tail, which was measured without it.
+	 */
+	private static void shapeDrawn(ModelPart root, Piece torso, java.util.Set<String> taken) {
+		if (torso.path.length == 0 || torso.rod != null || torso.upper != null) {
+			return;
+		}
+		String path = String.join("/", torso.path);
+		java.util.Set<String> others = new java.util.HashSet<>(taken);
+		others.remove(path);
+		float[] box = {Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
+		drawnBounds(find(root, torso.path), new Matrix4f(), path, others, true, box);
+		if (box[0] > box[3]) {
+			return;
+		}
+		torso.centre.set((box[0] + box[3]) / 2.0F, (box[1] + box[4]) / 2.0F, (box[2] + box[5]) / 2.0F);
+		torso.half.set(Math.max(box[3] - box[0], 1.0F / 16.0F) / 2.0F, Math.max(box[4] - box[1], 1.0F / 16.0F) / 2.0F, Math.max(box[5] - box[2], 1.0F / 16.0F) / 2.0F);
+		torso.weight = (torso.role == JointRole.BODY ? 1.4 : 1.0) * torso.half.x * torso.half.y * torso.half.z;
+		if (torso.weight <= 0.0) {
+			torso.weight = 1.0E-4;
+		}
+	}
+
+	/**
+	 * A piece drawn by stand-ins (see drawStandIns) is shaped like them, where they are, not like the vanilla part: a
+	 * creeper's head in Fresh Animations sits 7 pixels forward of the vanilla head.
+	 */
+	private static void shapeFromStandIns(Piece piece, ModelPart root, Matrix4f rootMatrix, List<String[]> found) {
+		Matrix4f toPiece = new Matrix4f(piece.matrix).invertAffine();
+		float[] box = {Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
+		for (String[] path : found) {
+			Matrix4f matrix = new Matrix4f(rootMatrix);
+			ModelPart part = root;
+			for (String name : path) {
+				part = ((ModelPartAccessor) (Object) part).frostfleeelib$children().get(name);
+				ModelMath.mul(matrix, part);
+			}
+			// In the piece's own space, in sixteenths: drawnBounds measures in the space of the matrix it is given.
+			drawnBounds(part, new Matrix4f(toPiece).mul(matrix), "", java.util.Set.of(), true, box);
+		}
+		if (box[0] > box[3]) {
+			return;
+		}
+		piece.centre.set((box[0] + box[3]) / 2.0F, (box[1] + box[4]) / 2.0F, (box[2] + box[5]) / 2.0F);
+		piece.half.set(Math.max(box[3] - box[0], 1.0F / 16.0F) / 2.0F, Math.max(box[4] - box[1], 1.0F / 16.0F) / 2.0F, Math.max(box[5] - box[2], 1.0F / 16.0F) / 2.0F);
+		piece.weight = (piece.role == JointRole.BODY ? 1.4 : 1.0) * piece.half.x * piece.half.y * piece.half.z;
+	}
+
+	private static void standIns(ModelPart part, String[] path, String want, String[] piecePath, java.util.Set<String> driven, List<String[]> found) {
+		for (var child : ((ModelPartAccessor) (Object) part).frostfleeelib$children().entrySet()) {
+			String[] childPath = java.util.Arrays.copyOf(path, path.length + 1);
+			childPath[path.length] = child.getKey();
+			if (startsWithPath(childPath, piecePath)) {
+				continue;
+			}
+			String joined = String.join("/", childPath);
+			if (child.getKey().startsWith("EMF_") && child.getKey().substring(4).replaceAll("[_0-9]+$", "").equals(want)
+					&& !driven.contains(joined) && draws(child.getValue(), joined, driven)) {
+				found.add(childPath);
+				continue;
+			}
+			standIns(child.getValue(), childPath, want, piecePath, driven, found);
+		}
+	}
+
+	private static boolean startsWithPath(String[] path, String[] prefix) {
+		if (path.length < prefix.length) {
+			return false;
+		}
+		for (int i = 0; i < prefix.length; i++) {
+			if (!path[i].equals(prefix[i])) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** Whether a part, or anything under it that no link drives, draws a cube. */
+	private static boolean draws(ModelPart part, String path, java.util.Set<String> driven) {
+		float[] bounds = {Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
+		drawnBounds(part, new Matrix4f(), path, driven, true, bounds);
+		return bounds[0] <= bounds[3];
+	}
+
+	/**
+	 * Test games: pack-model bodies whose drawing does not match their physics, one line each (see checkDrawnShape). The
+	 * self-test fails on any.
+	 */
+	static final List<String> SHAPE_PROBLEMS = new ArrayList<>();
+
+	/**
+	 * Test games only, for a resource pack's model: every part that has a physics body of its own must draw something,
+	 * and draw it where that body is. Each link's cubes (with everything under it that no other link drives) are measured
+	 * as the model is posed for the build; their middle must lie inside the part's physics box, give or take 2 pixels. A
+	 * pack that draws a limb under another part (Fresh Animations draws a creeper's and a pig's head inside its body, and
+	 * leaves the head part empty) fails it: the limb is glued to that part while its body moves unseen (GitHub issue 9).
+	 */
+	private static void checkDrawnShape(LivingEntity entity, ModelPart root, List<Piece> pieces, List<PhysicsRagdoll.Link> links, PhysicsRagdoll ragdoll) {
+		String id = EntityFilter.idOf(entity.getType()).replace("minecraft:", "");
+		java.util.Set<String> driven = new java.util.HashSet<>();
+		for (PhysicsRagdoll.Link link : links) {
+			driven.add(String.join("/", link.path()));
+		}
+		for (int index = 0; index < pieces.size(); index++) {
+			Piece piece = pieces.get(index);
+			if (piece.path.length == 0 || piece.upper != null) {
+				continue;
+			}
+			Body body = piece.body;
+			PhysicsRagdoll.Link link = null;
+			float[] bounds = {Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
+			// What this body draws: its own part, and for a limb any stand-in it drives too (see drawStandIns); the torso's
+			// riders ride along with it and are not measured.
+			for (PhysicsRagdoll.Link candidate : links) {
+				boolean own = java.util.Arrays.equals(candidate.path(), piece.path);
+				if (candidate.hidden() || candidate.body() != index || (index == 0 && !own && !piece.standIns.contains(candidate.path()))) {
+					continue;
+				}
+				if (own) {
+					link = candidate;
+				}
+				Matrix4f matrix = new Matrix4f().translation((float) (body.x - ragdoll.camX), (float) (body.y - ragdoll.camY), (float) (body.z - ragdoll.camZ))
+						.rotate(new Quaternionf((float) body.qx, (float) body.qy, (float) body.qz, (float) body.qw)).mul(candidate.offset());
+				drawnBounds(find(root, candidate.path()), matrix, String.join("/", candidate.path()), driven, true, bounds);
+			}
+			if (link == null) {
+				continue;
+			}
+			String name = id + " " + String.join("/", link.path());
+			if (bounds[0] > bounds[3]) {
+				SHAPE_PROBLEMS.add(name + " draws nothing");
+				continue;
+			}
+			// The middle of what is drawn, in the body's own frame.
+			Vector3f middle = new Vector3f((bounds[0] + bounds[3]) / 2.0F + (float) (ragdoll.camX - body.x), (bounds[1] + bounds[4]) / 2.0F + (float) (ragdoll.camY - body.y),
+					(bounds[2] + bounds[5]) / 2.0F + (float) (ragdoll.camZ - body.z));
+			new Quaternionf((float) -body.qx, (float) -body.qy, (float) -body.qz, (float) body.qw).transform(middle);
+			float slack = 2.0F / 16.0F;
+			if (Math.abs(middle.x) > body.hx + slack || Math.abs(middle.y) > body.hy + slack || Math.abs(middle.z) > body.hz + slack) {
+				SHAPE_PROBLEMS.add(String.format(java.util.Locale.ROOT, "%s drawn %.2f %.2f %.2f from its body (half %.2f %.2f %.2f)", name, middle.x, middle.y, middle.z,
+						body.hx, body.hy, body.hz));
+			}
+		}
+	}
+
+	/** Grows the bounds (camera-relative world space) by a part's visible cubes and those under it that no other link drives. */
+	private static void drawnBounds(ModelPart part, Matrix4f matrix, String path, java.util.Set<String> driven, boolean top, float[] bounds) {
+		if (!part.visible || (!top && driven.contains(path))) {
+			return;
+		}
+		if (!part.skipDraw) {
+			Vector3f corner = new Vector3f();
+			for (ModelPart.Cube cube : ((ModelPartAccessor) (Object) part).frostfleeelib$cubes()) {
+				// Where its faces really are: a pack's cube (EMF) can be drawn mirrored from its min and max.
+				float[] box = BodyOutline.drawnBox(cube);
+				for (int i = 0; i < 8; i++) {
+					matrix.transformPosition(corner.set(box[(i & 1) == 0 ? 0 : 3] / 16.0F, box[(i & 2) == 0 ? 1 : 4] / 16.0F, box[(i & 4) == 0 ? 2 : 5] / 16.0F));
+					bounds[0] = Math.min(bounds[0], corner.x);
+					bounds[1] = Math.min(bounds[1], corner.y);
+					bounds[2] = Math.min(bounds[2], corner.z);
+					bounds[3] = Math.max(bounds[3], corner.x);
+					bounds[4] = Math.max(bounds[4], corner.y);
+					bounds[5] = Math.max(bounds[5], corner.z);
+				}
+			}
+		}
+		for (var child : ((ModelPartAccessor) (Object) part).frostfleeelib$children().entrySet()) {
+			drawnBounds(child.getValue(), ModelMath.mul(new Matrix4f(matrix), child.getValue()), path + "/" + child.getKey(), driven, false, bounds);
+		}
+	}
+
+	/** Kinds whose pack model is logged once per test game (see logPackBuild). */
+	private static final java.util.Set<String> PACK_LOGGED = new java.util.HashSet<>();
+
+	/**
+	 * Test games only: how a resource pack's model (Entity Model Features) was made into a body, once per kind: the pack's
+	 * part tree, the vanilla tree behind it, and each piece (role, the piece it hangs from, its size and where it is).
+	 */
+	private static void logPackBuild(LivingEntity entity, ModelPart root, List<Piece> pieces, List<String[]> riders) {
+		String id = EntityFilter.idOf(entity.getType()).replace("minecraft:", "");
+		if (!PACK_LOGGED.add(id)) {
+			return;
+		}
+		StringBuilder out = new StringBuilder("[pack model] ").append(id).append(" pack tree:");
+		tree(root, "", out);
+		out.append(" | vanilla tree:");
+		tree(vanillaRoot, "", out);
+		out.append(" | pieces:");
+		for (Piece piece : pieces) {
+			Body b = piece.body;
+			out.append(String.format(java.util.Locale.ROOT, " [%s %s from %s, half %.2f %.2f %.2f, at %.2f %.2f %.2f]", String.join("/", piece.path), piece.role,
+					piece.upper != null ? "upper" : piece.parent != null ? String.join("/", piece.parent.path) : "torso",
+					b.hx, b.hy, b.hz, b.x - entity.getX(), b.y - entity.getY(), b.z - entity.getZ()));
+		}
+		out.append(" | riders:");
+		for (String[] path : riders) {
+			out.append(' ').append(String.join("/", path));
+		}
+		RagdollClient.LOGGER.info(out.toString());
+	}
+
+	private static void tree(ModelPart part, String name, StringBuilder out) {
+		var children = ((ModelPartAccessor) (Object) part).frostfleeelib$children();
+		out.append(String.format(java.util.Locale.ROOT, " %s(%s%d cubes, pivot %.1f %.1f %.1f, rot %.2f %.2f %.2f", name.isEmpty() ? "root" : name,
+				part.visible ? "" : "hidden, ", ((ModelPartAccessor) (Object) part).frostfleeelib$cubes().size(), part.x, part.y, part.z, part.xRot, part.yRot, part.zRot));
+		if (!children.isEmpty()) {
+			out.append(";");
+			for (var child : children.entrySet()) {
+				tree(child.getValue(), child.getKey(), out);
+			}
+		}
+		out.append(")");
+	}
+
+	/** Whether a pack's part draws any cube of its own (not counting the stand-ins for other parts in it). */
+	private static boolean packDraws(ModelPart part, String own) {
+		float[] box = {Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
+		packParts(part, new Matrix4f(), box, own);
+		return box[0] <= box[3];
+	}
+
+	/**
+	 * Whether a pack part is the stand-in for another vanilla part (EMF_head2 in a creeper's body, see drawStandIns): it is
+	 * drawn by that part's body, so it is no part of this one's shape.
+	 */
+	private static boolean standsInForAnother(String name, String own) {
+		String base = name.substring(4).replaceAll("[_0-9]+$", "");
+		return !base.equals(own) && vanillaRoot != null && ((ModelPartAccessor) (Object) vanillaRoot).frostfleeelib$children().containsKey(base);
 	}
 
 	/** The vanilla parts behind a resource pack's model being built (see EmfCompat), or null. Building runs on one thread. */
@@ -374,6 +883,11 @@ final class RagdollBuilder {
 		JointRole role = JointNames.roleOf(JointNames.tokens(name));
 		if (role == null && name.matches("(body|torso)\\d+")) {
 			return JointRole.BODY;
+		}
+		if (role == JointRole.ROD && name.startsWith("EMF_") && !PACK_ROD.matcher(name).matches()) {
+			// "part" and a number is a rod only in the game's own blaze: in a pack it is any part (the arrows in the quiver of
+			// Fresh Animations' skeleton are EMF_arrow_part1 to 7, and each got a body and fell out on its own).
+			return null;
 		}
 		return role;
 	}
@@ -492,7 +1006,7 @@ final class RagdollBuilder {
 		if (box[0] > box[3]) {
 			// A resource pack's model (Entity Model Features) keeps the vanilla part empty and hangs its own parts,
 			// named EMF_..., under it: the limb's shape is theirs, where they sit under it.
-			packParts(shape, new Matrix4f(), box);
+			packParts(shape, new Matrix4f(), box, path.length == 0 ? "" : path[path.length - 1]);
 		}
 		if (box[0] > box[3]) {
 			return null;
@@ -528,35 +1042,42 @@ final class RagdollBuilder {
 	}
 
 	/** Grows the box (in the part's pixels) by the visible cubes of the resource pack parts under the part. */
-	private static void packParts(ModelPart part, Matrix4f toPart, float[] box) {
+	private static void packParts(ModelPart part, Matrix4f toPart, float[] box, String own) {
 		for (var child : ((ModelPartAccessor) (Object) part).frostfleeelib$children().entrySet()) {
 			ModelPart sub = child.getValue();
-			if (!child.getKey().startsWith("EMF_") || !sub.visible || sub.skipDraw) {
+			String name = child.getKey();
+			boolean pack = name.startsWith("EMF_");
+			// A vanilla sub-part counts too (an enderman's pack draws its head under the vanilla hat), unless it is a
+			// piece of its own; the pack's stand-in for another part does not.
+			JointRole role = pack ? null : roleOf(name);
+			if (!sub.visible || (pack && standsInForAnother(name, own)) || (role != null && simulated(role))) {
 				continue;
 			}
 			Matrix4f m = ModelMath.mul(new Matrix4f(toPart), sub);
 			Vector3f corner = new Vector3f();
-			for (ModelPart.Cube cube : ((ModelPartAccessor) (Object) sub).frostfleeelib$cubes()) {
+			for (ModelPart.Cube cube : sub.skipDraw ? List.<ModelPart.Cube>of() : ((ModelPartAccessor) (Object) sub).frostfleeelib$cubes()) {
+				float[] drawn = BodyOutline.drawnBox(cube);
 				for (int i = 0; i < 8; i++) {
-					corner.set((i & 1) == 0 ? cube.minX : cube.maxX, (i & 2) == 0 ? cube.minY : cube.maxY, (i & 4) == 0 ? cube.minZ : cube.maxZ).div(16.0F);
+					corner.set(drawn[(i & 1) == 0 ? 0 : 3], drawn[(i & 2) == 0 ? 1 : 4], drawn[(i & 4) == 0 ? 2 : 5]).div(16.0F);
 					m.transformPosition(corner).mul(16.0F);
 					grow(box, corner.x, corner.y, corner.z);
 				}
 			}
-			packParts(sub, m, box);
+			packParts(sub, m, box, own);
 		}
 	}
 
 	private static Body body(Piece piece, double mass, PhysicsRagdoll ragdoll, Vec3 velocity) {
-		Matrix4f m = piece.matrix;
-		Vector3f centre = m.transformPosition(piece.centre, new Vector3f());
+		Matrix4f m = piece.rod != null ? piece.rodMatrix : piece.matrix;
+		Vector3f pieceHalf = piece.rod != null ? piece.rodHalf : piece.half;
+		Vector3f centre = m.transformPosition(piece.rod != null ? piece.rodCentre : piece.centre, new Vector3f());
 		Quaternionf rotation = m.getNormalizedRotation(new Quaternionf());
 		// The matrix scales the model (babies, giants); each axis of the box is scaled the same way.
 		double sx = Math.sqrt(m.m00() * m.m00() + m.m01() * m.m01() + m.m02() * m.m02());
 		double sy = Math.sqrt(m.m10() * m.m10() + m.m11() * m.m11() + m.m12() * m.m12());
 		double sz = Math.sqrt(m.m20() * m.m20() + m.m21() * m.m21() + m.m22() * m.m22());
 		Body body = new Body()
-				.box(Math.max(0.01, piece.half.x * sx), Math.max(0.01, piece.half.y * sy), Math.max(0.01, piece.half.z * sz), Math.max(0.05, mass))
+				.box(Math.max(0.01, pieceHalf.x * sx), Math.max(0.01, pieceHalf.y * sy), Math.max(0.01, pieceHalf.z * sz), Math.max(0.05, mass))
 				.position(ragdoll.camX + centre.x, ragdoll.camY + centre.y, ragdoll.camZ + centre.z)
 				.rotation(rotation.x, rotation.y, rotation.z, rotation.w)
 				.velocity(velocity.x, velocity.y, velocity.z);
@@ -590,19 +1111,27 @@ final class RagdollBuilder {
 	 */
 	private static Joint socket(Piece from, Piece piece, PhysicsRagdoll ragdoll) {
 		Matrix4f now = piece.matrix;
-		// Where this part would be if it hung at rest from the piece it hangs from, as that piece is now.
+		// Where this part would be if it hung at rest from the piece it hangs from, as that piece is now. A resource
+		// pack's model rests as its animations put it together, not in the game's own pose: Fresh Animations' cow has no
+		// quarter turn in its body and its legs' pivots 12 pixels lower, and from the game's pose every joint of it was
+		// set a quarter turn off, its legs already at their stops.
+		Rest fromRest = from.posed != null ? from.posed : from.rest, pieceRest = piece.posed != null ? piece.posed : piece.rest;
 		Matrix4f rest;
 		if (piece.parent == from) {
 			rest = new Matrix4f(piece.parentSpace);
 		} else {
-			rest = new Matrix4f(from.matrix).mul(ModelMath.mul(new Matrix4f(), from.rest).invertAffine())
+			rest = new Matrix4f(from.matrix).mul(ModelMath.mul(new Matrix4f(), fromRest).invertAffine())
 					.mul(new Matrix4f(from.parentSpace).invertAffine()).mul(piece.parentSpace);
 		}
-		ModelMath.mul(rest, piece.rest);
+		ModelMath.mul(rest, pieceRest);
 
-		Vector3f anchor = now.transformPosition(new Vector3f());
-		// The limb's own direction: from its pivot to the middle of its cubes.
-		Vector3f along = new Vector3f(piece.centre);
+		// The joint is at the part's pivot, and the limb's own direction runs from there to the middle of its cubes.
+		Vector3f pivot = new Vector3f();
+		if (piece.posed != null) {
+			pivot = nearEnd(from, piece, ragdoll);
+		}
+		Vector3f anchor = now.transformPosition(new Vector3f(pivot));
+		Vector3f along = new Vector3f(piece.centre).sub(pivot);
 		if (along.lengthSquared() < 1.0E-4F) {
 			along.set(0.0F, 1.0F, 0.0F);
 		}
@@ -614,6 +1143,32 @@ final class RagdollBuilder {
 				restTwist.x, restTwist.y, restTwist.z, restRef.x, restRef.y, restRef.z, twist.x, twist.y, twist.z, ref.x, ref.y, ref.z);
 		limit(joint, piece, along);
 		return joint;
+	}
+
+	/**
+	 * Where a resource pack's limb joins the body, in its own space: its pivot, unless that is at the far end of the limb.
+	 * Fresh Animations pivots a cow's legs at the hoof, so the hip was three quarters of a block under the body and
+	 * pinned it up off the ground when it lay down (a cow lay propped on its legs, which pushed at their stops and shook
+	 * for ever). There the joint is at the end of the limb nearer the body, the middle of that face.
+	 */
+	private static Vector3f nearEnd(Piece from, Piece piece, PhysicsRagdoll ragdoll) {
+		Vector3f pivot = new Vector3f();
+		boolean limb = switch (piece.role) {
+			case ARM, LEG, FRONT_LEG, HIND_LEG, MID_LEG -> true;
+			default -> false;
+		};
+		if (!limb) {
+			return pivot;
+		}
+		// The limb's length runs along its longest side.
+		Vector3f axis = piece.half.y >= piece.half.x && piece.half.y >= piece.half.z ? new Vector3f(0.0F, piece.half.y, 0.0F)
+				: piece.half.x >= piece.half.z ? new Vector3f(piece.half.x, 0.0F, 0.0F) : new Vector3f(0.0F, 0.0F, piece.half.z);
+		Vector3f endA = new Vector3f(piece.centre).add(axis), endB = new Vector3f(piece.centre).sub(axis);
+		Vector3f body = new Vector3f((float) (from.body.x - ragdoll.camX), (float) (from.body.y - ragdoll.camY), (float) (from.body.z - ragdoll.camZ));
+		Vector3f near = piece.matrix.transformPosition(new Vector3f(endA)).distanceSquared(body) <= piece.matrix.transformPosition(new Vector3f(endB)).distanceSquared(body) ? endA : endB;
+		Vector3f far = near == endA ? endB : endA;
+		// A pivot already nearer the body's end than the far one is where the pack means the joint to be.
+		return pivot.distanceSquared(near) <= pivot.distanceSquared(far) ? pivot : near;
 	}
 
 	/**

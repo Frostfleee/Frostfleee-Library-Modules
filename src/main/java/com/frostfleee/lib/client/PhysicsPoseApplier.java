@@ -66,13 +66,38 @@ public final class PhysicsPoseApplier {
 	}
 
 	/**
+	 * Poses a model that is not being drawn this moment (layers read its parts right after).
+	 *
 	 * @param pose the matrix the model is drawn with
 	 * @return true when the state belongs to a physics ragdoll, so the classic joint animation must not run
 	 */
 	public static boolean apply(Model model, Object state, Matrix4f pose) {
-		// A model that has knees and elbows for ragdolls is drawn with whole limbs for everything else.
+		return apply(model, state, pose, null, false);
+	}
+
+	/**
+	 * Poses a model about to be drawn into this buffer, for versions that draw a mob straight away. The first draw of
+	 * the mob's own model after its texture was chosen is its skin; that buffer is noted, so the same draw reached twice
+	 * (a model whose draw calls its parent's) is the skin both times, and a layer drawn on it later is not.
+	 */
+	public static boolean drawNow(Model model, Object state, Matrix4f pose, Object buffer) {
+		return apply(model, state, pose, buffer, true);
+	}
+
+	/**
+	 * Poses a model about to be drawn with this render type, for versions that draw what was submitted later, in
+	 * batches: the skin is the draw with the render type the mob's own was submitted with (see RagdollRenderData#skinType).
+	 */
+	public static boolean drawBatched(Model model, Object state, Matrix4f pose, Object renderType) {
+		return apply(model, state, pose, renderType, false);
+	}
+
+	private static boolean apply(Model model, Object state, Matrix4f pose, Object drawnWith, boolean firstIsSkin) {
+		// A model that has knees and elbows for ragdolls is drawn with whole limbs for everything else, and with the
+		// texture layout it has (see SkinBands).
 		LimbSplitter.rest(Compat.root(model));
 		PhysicsRagdoll.showHidden(Compat.root(model));
+		SkinBands.rest(Compat.root(model));
 		if (!(state instanceof EntityRenderState renderState)) {
 			return false;
 		}
@@ -95,6 +120,7 @@ public final class PhysicsPoseApplier {
 			if (ragdoll.write(model, pose, shadow) && !shadow) {
 				writes++;
 			}
+			ragdoll.drawSkin(model, drawnWith, firstIsSkin);
 			return true;
 		} catch (RuntimeException e) {
 			ragdoll.failed = true;

@@ -21,6 +21,11 @@ public final class Compat {
 		return Minecraft.getInstance().gameRenderer.getMainCamera().position();
 	}
 
+	/** Whether the last frame drawn was seen from outside the player (third person), not from its eyes. */
+	public static boolean cameraDetached() {
+		return Minecraft.getInstance().gameRenderer.getMainCamera().isDetached();
+	}
+
 	public static boolean isCubeMob(LivingEntity entity) {
 		return entity instanceof Slime;
 	}
@@ -64,9 +69,9 @@ public final class Compat {
 	}
 
 	/** Registers a texture under a new id of this mod's and returns the id. */
-	public static Object registerTexture(String namespace, String path, net.minecraft.client.renderer.texture.AbstractTexture texture) {
+	public static Object registerTexture(String namespace, String path, Object texture) {
 		net.minecraft.resources.Identifier id = net.minecraft.resources.Identifier.fromNamespaceAndPath(namespace, path);
-		Minecraft.getInstance().getTextureManager().register(id, texture);
+		Minecraft.getInstance().getTextureManager().register(id, (net.minecraft.client.renderer.texture.AbstractTexture) texture);
 		return id;
 	}
 
@@ -119,6 +124,11 @@ public final class Compat {
 	}
 
 	/** The body is drawn somewhere else than the entity stands: the entity's shadow is not drawn. */
+	/** Whether the game draws flames on this entity (a corpse's own, see CorpseFire). */
+	public static void setOnFire(net.minecraft.client.renderer.entity.state.EntityRenderState state, boolean onFire) {
+		state.displayFireAnimation = onFire;
+	}
+
 	public static void hideShadow(net.minecraft.client.renderer.entity.state.EntityRenderState state) {
 		state.shadowPieces.clear();
 	}
@@ -128,7 +138,7 @@ public final class Compat {
 	}
 
 	/** A texture whose pixels the mod can change. */
-	public static net.minecraft.client.renderer.texture.DynamicTexture newTexture(String label, com.mojang.blaze3d.platform.NativeImage image) {
+	public static Object newTexture(String label, com.mojang.blaze3d.platform.NativeImage image) {
 		return new net.minecraft.client.renderer.texture.DynamicTexture(() -> label, image);
 	}
 
@@ -152,6 +162,14 @@ public final class Compat {
 	 * is behind the camera or beyond its range. For the body outline.
 	 */
 	public static net.minecraft.world.phys.Vec3 projectToScreen(net.minecraft.world.phys.Vec3 point) {
+		// The game's projection mirrors a point behind the camera into view (a bone lying behind the player was outlined
+		// in the sky): only points in front of the camera are on the screen.
+		net.minecraft.client.Camera camera = Minecraft.getInstance().gameRenderer.getMainCamera();
+		org.joml.Vector3f relative = point.subtract(camera.position()).toVector3f();
+		camera.rotation().conjugate(new org.joml.Quaternionf()).transform(relative);
+		if (relative.z > -0.05F) {
+			return null;
+		}
 		net.minecraft.world.phys.Vec3 screen = Minecraft.getInstance().gameRenderer.projectPointToScreen(point);
 		return screen.z > -1.0 && screen.z < 1.0 ? screen : null;
 	}
@@ -229,5 +247,21 @@ public final class Compat {
 	/** The arm swing of a push, as for a hit into the air: this player sees it, and the game tells the server, which shows it to everyone else. */
 	public static void swingArm(net.minecraft.client.player.LocalPlayer player) {
 		player.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+	}
+
+	/** The pixels of a texture from {@link #newTexture}, to change before {@link #uploadTexture}. */
+	public static com.mojang.blaze3d.platform.NativeImage texturePixels(Object texture) {
+		return ((net.minecraft.client.renderer.texture.DynamicTexture) texture).getPixels();
+	}
+
+	/** Sends a texture's changed pixels to the graphics card. */
+	public static void uploadTexture(Object texture) {
+		((net.minecraft.client.renderer.texture.DynamicTexture) texture).upload();
+	}
+
+	/** A block's sounds (its sound type, on this version). */
+	public static BlockSounds blockSounds(net.minecraft.world.level.Level level, net.minecraft.world.level.block.state.BlockState state) {
+		net.minecraft.world.level.block.SoundType type = state.getSoundType();
+		return new BlockSounds(type.getFallSound(), type.getBreakSound(), type.getVolume(), type.getPitch());
 	}
 }

@@ -21,14 +21,26 @@ public final class RigBook {
 	public static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
 	private static volatile Map<String, Rig> rigs;
 
+	/** Entities of other mods shaped like a player (Ragdoll Stuff's player corpse): they get the player's rig. */
+	private static final java.util.Set<String> PLAYERS = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+	static {
+		PLAYERS.add("minecraft:player");
+	}
+
 	private RigBook() {
+	}
+
+	/** This entity has a player's shape: without its own rig it would be a body of a single box. */
+	public static void shapedLikeAPlayer(String id) {
+		PLAYERS.add(id);
 	}
 
 	/** The measured rig for the mob, the adult's for a baby that has none of its own, or null when there is none. */
 	public static Rig find(String id, boolean baby) {
 		Map<String, Rig> all = all();
 		// A player cannot be summoned to be measured; a mannequin (Minecraft 1.21.9 and later) has the same model.
-		if (id.equals("minecraft:player")) {
+		if (PLAYERS.contains(id)) {
 			id = all.containsKey("minecraft:mannequin") ? "minecraft:mannequin" : "minecraft:zombie";
 		}
 		Rig rig = baby ? all.get(id + "#baby") : null;
@@ -41,7 +53,7 @@ public final class RigBook {
 	 */
 	public static Rig find(String id, boolean baby, boolean knees) {
 		if (knees) {
-			String measured = id.equals("minecraft:player") ? (all().containsKey("minecraft:mannequin#knees") ? "minecraft:mannequin" : "minecraft:zombie") : id;
+			String measured = PLAYERS.contains(id) ? (all().containsKey("minecraft:mannequin#knees") ? "minecraft:mannequin" : "minecraft:zombie") : id;
 			Rig rig = find(measured + "#knees", baby);
 			if (rig != null) {
 				return rig;

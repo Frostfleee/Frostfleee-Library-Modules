@@ -14,6 +14,8 @@ import net.minecraft.world.level.Level;
  */
 final class PhysicsHost {
 	static final PhysicsHost INSTANCE = new PhysicsHost();
+	/** How hard a limp body that is hurt again bleeds (a death blow is 0 to 3). */
+	private static final double HURT_BLEED = 1.0;
 	static final boolean DEBUG = System.getenv("RAGDOLL_DEBUG") != null;
 
 	/** How often, in ticks, sleeping bodies check whether the blocks around them changed. */
@@ -23,13 +25,14 @@ final class PhysicsHost {
 	private final PhysicsWorld world = new PhysicsWorld();
 	private final FluidForces fluids = new FluidForces();
 	private final Impacts impacts = new Impacts();
-	/** Physics time per tick, in milliseconds, above which the solve is lightened, and above which bodies are let go. */
-	private static final double SOFT_BUDGET_MS = 2.0, HARD_BUDGET_MS = 6.0;
-	private static final int STRAIN_TICKS = 20, OVERRUN_TICKS = 5;
-	private int strained, overrun;
+	/** Physics time per tick, in milliseconds, above which the solve is lightened. */
+	private static final double SOFT_BUDGET_MS = 2.0;
+	private static final int STRAIN_TICKS = 20;
+	private int strained;
+	/** For the self-test: how many ticks ran with the lightest solve. RAGDOLL_STRAIN=1 makes every tick do so. */
+	static long strainedTicks;
+	private static final boolean ALWAYS_STRAINED = SelfTest.ANY && System.getenv("RAGDOLL_STRAIN") != null;
 	private int burning, burningLastTick;
-	/** How many bodies have been let go early because the physics ran over its time; the self-test reports it. */
-	static int retiredForTime;
 	private final List<PhysicsRagdoll> ragdolls = new ArrayList<>();
 	private Level level;
 	private long ticks;
@@ -93,7 +96,7 @@ final class PhysicsHost {
 			ragdoll.closeScorches();
 			if (DEBUG) {
 				StackTraceElement[] trace = Thread.currentThread().getStackTrace();
-				RagdollClient.LOGGER.info("[physics] removed {} (lava ticks {}), via {} <- {}", EntityFilter.idOf(ragdoll.entity.getType()), ragdoll.lavaTicks,
+				RagdollClient.LOGGER.info("[physics] removed {} (lava ticks {}), via {} <- {}", EntityFilter.idOf(ragdoll.entity.getType()), java.util.Arrays.toString(ragdoll.lavaTicks),
 						trace.length > 3 ? trace[3].getMethodName() : "?", trace.length > 4 ? trace[4].getMethodName() : "?");
 			}
 		}
@@ -155,7 +158,8 @@ final class PhysicsHost {
 		// On Low, bodies fall through each other instead of piling up: checking every body against every other is
 		// the costliest part of a crowd.
 		world.bodyCollisions = config.physicsQuality != RagdollConfig.Quality.LOW;
-		if (strained > 0) {
+		if (strained > 0 || ALWAYS_STRAINED) {
+			strainedTicks++;
 			// The last ticks ran over budget: the lightest solve until the crowd has settled.
 			world.substeps = 2;
 			world.bodyCollisions = false;
@@ -165,11 +169,16 @@ final class PhysicsHost {
 			PhysicsRagdoll ragdoll = ragdolls.get(i);
 			ragdoll.startTick();
 			if (ragdoll.remote != null) {
+				ragdoll.followPieces();
 				continue;
 			}
 			// A block broken under a resting body, or placed into it, sets it moving again; so does water flowing onto it.
-			if (ragdoll.island.asleep && (ticks + i) % WAKE_CHECK_TICKS == 0 && (world.worldChanged(ragdoll.island) || fluids.moving(ragdoll))) {
-				ragdoll.island.wake();
+			if (ragdoll.island.asleep && (ticks + i) % WAKE_CHECK_TICKS == 0) {
+				if (world.worldChanged(ragdoll.island)) {
+					ragdoll.island.wake();
+				} else {
+					fluids.wakeWhereFlowing(ragdoll);
+				}
 			}
 			// Living players and mobs walking into the body push it along (and wake it); nothing pushes back. Who is near
 			// is found once a tick; the pushes are given before each step, below.
@@ -217,6 +226,21 @@ final class PhysicsHost {
 		for (int i = 0; i < ragdolls.size(); i++) {
 			PhysicsRagdoll ragdoll = ragdolls.get(i);
 			if (ragdoll.remote != null) {
+				// Parts the server's corpse lost (Dismemberment) spray blood once, where they came off.
+				// A living body that is hurt again while limp (hit, or a fall) bleeds as from the blow that made it go limp.
+				if (ragdoll.remote.living && ragdoll.built()) {
+					if (ragdoll.entity.hurtTime > ragdoll.lastHurtTime && Blood.active(ragdoll, config)) {
+						Blood.blow(ragdoll, HURT_BLEED);
+					}
+					ragdoll.lastHurtTime = ragdoll.entity.hurtTime;
+				}
+				if (ragdoll.built() && !ragdoll.remote.cutsShown && ragdoll.remote.partsOff.length > 0) {
+					ragdoll.remote.cutsShown = true;
+					ragdoll.partsOff = ragdoll.remote.partsOff.length;
+					if (Blood.active(ragdoll, config)) {
+						Blood.remoteCuts(ragdoll, ragdoll.remote.partsOff);
+					}
+				}
 				continue;
 			}
 			if (ragdoll.special != null && !ragdoll.failed) {
@@ -248,28 +272,12 @@ final class PhysicsHost {
 	}
 
 	/**
-	 * Keeps physics from eating the frame. A tick over the soft budget switches the next ticks to the lightest
-	 * solve. If ticks stay far over even so, the oldest body is let go, one a tick, until they fit: a body vanishing
-	 * a little early is better than the game stuttering.
+	 * Keeps physics from eating the frame: a tick over the budget switches the next ticks to the lightest solve. Bodies
+	 * are never let go early for time (they were, oldest first, until 1.2.3): how many lie at once is the player's to
+	 * choose, with Max Active Ragdolls and Body Lifetime.
 	 */
 	private void budget(double ms) {
 		strained = ms > SOFT_BUDGET_MS ? STRAIN_TICKS : Math.max(0, strained - 1);
-		overrun = ms > HARD_BUDGET_MS ? overrun + 1 : 0;
-		if (overrun >= OVERRUN_TICKS) {
-			boolean keepPlayers = ConfigStore.get().playerBodyUntilRespawn;
-			for (PhysicsRagdoll ragdoll : ragdolls) {
-				// a player's body kept until they respawn is not let go (see Player Body Until Respawn)
-				if (!ragdoll.retired && !(keepPlayers && ragdoll.entity instanceof net.minecraft.world.entity.player.Player)) {
-					ragdoll.retired = true;
-					retiredForTime++;
-					if (DEBUG || SelfTest.ANY) {
-						RagdollClient.LOGGER.info("[physics] let go for time ({} ms this tick): {} (entity {})", fmt(ms),
-								EntityFilter.idOf(ragdoll.entity.getType()), ragdoll.entity.getId());
-					}
-					break;
-				}
-			}
-		}
 	}
 
 	private static String fmt(double value) {

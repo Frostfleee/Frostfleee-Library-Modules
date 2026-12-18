@@ -11,7 +11,6 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
@@ -76,12 +75,14 @@ final class Impacts {
 				}
 				boolean heavy = loudest == ragdoll.torso || ragdoll.roles[loudest] == JointRole.BODY;
 				if (config.impactSounds) {
-					SoundType type = ground.getSoundType();
+					BlockSounds type = Compat.blockSounds(level, ground);
 					// Loose bones clatter whatever they land on.
-					SoundEvent sound = ragdoll.special != null && ragdoll.special.isLooseBones() ? SoundEvents.SKELETON_STEP : type.getFallSound();
-					float volume = (float) Math.clamp(hardest / 22.0 * (heavy ? 1.0 : 0.55), 0.12, 1.0) * type.getVolume();
-					float pitch = (heavy ? 0.75F : 1.15F) * type.getPitch() * (0.9F + 0.2F * random.nextFloat());
-					level.playLocalSound(b.x, b.y, b.z, sound, SoundSource.NEUTRAL, volume, pitch, false);
+					SoundEvent sound = ragdoll.special != null && ragdoll.special.isLooseBones() ? SoundEvents.SKELETON_STEP : type.fall();
+					float volume = (float) Math.clamp(hardest / 22.0 * (heavy ? 1.0 : 0.55), 0.12, 1.0) * type.volume();
+					float pitch = (heavy ? 0.75F : 1.15F) * type.pitch() * (0.9F + 0.2F * random.nextFloat());
+					if (sound != null) {
+						level.playLocalSound(b.x, b.y, b.z, sound, SoundSource.NEUTRAL, volume, pitch, false);
+					}
 				}
 				if (Blood.active(ragdoll, config) && hardest > Blood.SPLATTER) {
 					Blood.splatter(ragdoll, level, b, hardest, random);

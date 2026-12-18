@@ -21,12 +21,33 @@ public final class RemoteRagdolls {
 		float[] previous, latest;
 		long receivedAt;
 		boolean ended;
-		/** The entity id of the player holding the body, or -1. */
+		/** The entity id of a player holding the body, or -1; and, for each of the server's parts, of who holds it (null: the same for all). */
 		int holder = -1;
+		int[] holders;
+		/** Which of the server's parts are still joined, as it last said (see RagdollMessages.apart); null before it did. */
+		int[] pieces;
+		/** The server's index of each part that came off (Dismemberment), and whether this client has bled from them. */
+		int[] partsOff = new int[0];
+		boolean cutsShown;
 
 		/** The entity id of the player holding the body, or -1 when nobody does. */
 		public int holder() {
 			return holder;
+		}
+
+		/** The entity id of the player holding this part (the server's index) or a part joined to it, or -1. */
+		public int holderOf(int part) {
+			return holders == null || part < 0 || part >= holders.length ? holder : holders[part];
+		}
+
+		/** Whether this part (the server's index) has vanished on its own. */
+		boolean partGone(int part) {
+			return pieces != null && part >= 0 && part < pieces.length && pieces[part] == RagdollMessages.GONE;
+		}
+
+		/** For the self-tests: which of the server's parts are still joined, as this client was told, or null. */
+		public int[] pieces() {
+			return pieces == null ? null : pieces.clone();
 		}
 
 		Remote(int entityId, boolean living, String[] keys, float[] pose) {
@@ -45,6 +66,11 @@ public final class RemoteRagdolls {
 				}
 			}
 			return false;
+		}
+
+		/** The server's body index of each part that came off this corpse (Dismemberment), or none. */
+		public int[] partsOff() {
+			return partsOff.clone();
 		}
 
 		/** Where the server's torso is now, or null. */
@@ -106,16 +132,38 @@ public final class RemoteRagdolls {
 				case RagdollMessages.HELD -> {
 					Remote remote = REMOTES.get(in.readInt());
 					int holder = in.readInt();
+					int[] holders = RagdollMessages.readHolders(in);
 					if (remote != null) {
 						remote.holder = holder;
+						remote.holders = holders;
+					}
+				}
+				case RagdollMessages.APART -> {
+					Remote remote = REMOTES.get(in.readInt());
+					int[] pieces = RagdollMessages.readApart(in);
+					if (remote != null) {
+						remote.pieces = pieces;
+					}
+				}
+				case RagdollMessages.CUT -> {
+					Remote remote = REMOTES.get(in.readInt());
+					int[] parts = new int[in.readUnsignedShort()];
+					for (int i = 0; i < parts.length; i++) {
+						parts[i] = in.readUnsignedShort();
+					}
+					if (remote != null) {
+						remote.partsOff = parts;
 					}
 				}
 				case RagdollMessages.END -> {
 					ends++;
-					Remote remote = REMOTES.remove(in.readInt());
+					int id = in.readInt();
+					Remote remote = REMOTES.remove(id);
 					if (remote != null) {
 						remote.ended = true;
 					}
+					STAND_INS.values().removeIf(body -> body == id);
+					BODY_ENTITIES.remove(id);
 				}
 				default -> {
 				}
@@ -162,7 +210,7 @@ public final class RemoteRagdolls {
 			}
 			for (int i = 0; i < ragdoll.bodies.length; i++) {
 				int server = ragdoll.serverIndexOf(i);
-				if (server < 0) {
+				if (server < 0 || ragdoll.bodies[i].gone) {
 					continue;
 				}
 				double t = hit(ragdoll.bodies[i], from.x, from.y, from.z, dx, dy, dz);
@@ -176,6 +224,29 @@ public final class RemoteRagdolls {
 			distance[0] = nearest;
 		}
 		return best;
+	}
+
+	/** For a self-test's log: what this client has of the server's body of this entity, and where its parts are. */
+	public static String describe(int entityId) {
+		Remote remote = REMOTES.get(entityId);
+		StringBuilder out = new StringBuilder(remote == null ? "no remote body" : "remote body (ended " + remote.ended + ", living " + remote.living + ", "
+				+ (System.nanoTime() - remote.receivedAt) / 1_000_000L + " ms since its last pose)");
+		boolean found = false;
+		for (PhysicsRagdoll ragdoll : PhysicsHost.INSTANCE.ragdolls()) {
+			if (ragdoll.remote == null || ragdoll.remote.entityId != entityId) {
+				continue;
+			}
+			found = true;
+			out.append(", physics built ").append(ragdoll.built()).append(", parts");
+			for (int i = 0; i < ragdoll.bodies.length; i++) {
+				com.frostfleee.lib.physics.Body b = ragdoll.bodies[i];
+				out.append(String.format(java.util.Locale.ROOT, " %d:(%.2f %.2f %.2f)", ragdoll.serverIndexOf(i), b.x, b.y, b.z));
+			}
+		}
+		if (!found) {
+			out.append(", no physics body on this client (").append(PhysicsHost.INSTANCE.ragdolls().size()).append(" in all)");
+		}
+		return out.toString();
 	}
 
 	/** Where a ray first enters a body's box, along the ray, or -1 if it misses. */
@@ -208,5 +279,41 @@ public final class RemoteRagdolls {
 	/** Forgets everything: the client left the server or changed level. */
 	public static void clear() {
 		REMOTES.clear();
+		STAND_INS.clear();
+		BODY_ENTITIES.clear();
+	}
+
+	/** A dead player's entity id -> the body id of their corpse, drawn by a stand-in instead (see standIn). */
+	private static final java.util.Map<Integer, Integer> STAND_INS = new java.util.concurrent.ConcurrentHashMap<>();
+
+	/** The ids of entities that stand for a corpse (see standIn): drawn as their body although they are alive. */
+	private static final java.util.Set<Integer> BODY_ENTITIES = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+	/**
+	 * The entity with the body's id stands for a corpse (a player's corpse that outlives them, Ragdoll Stuff's mannequin):
+	 * it is drawn as that body although it is alive. The dead player with {@code diedAsId}, if not -1, is drawn as nothing
+	 * while they lie dead meanwhile. Forgotten when that body ends.
+	 */
+	public static void standIn(int diedAsId, int bodyId) {
+		BODY_ENTITIES.add(bodyId);
+		if (diedAsId >= 0) {
+			STAND_INS.put(diedAsId, bodyId);
+		}
+	}
+
+	/** Whether the entity with this id stands for a corpse the server runs (see standIn). */
+	public static boolean isBodyEntity(int entityId) {
+		return BODY_ENTITIES.contains(entityId);
+	}
+
+	/** Whether this entity is a dead player drawn as nothing because a stand-in draws their corpse. */
+	public static boolean drawnElsewhere(net.minecraft.world.entity.Entity entity) {
+		return STAND_INS.containsKey(entity.getId()) && entity instanceof net.minecraft.world.entity.LivingEntity living && living.isDeadOrDying();
+	}
+
+	/** The body id that draws this dead player's corpse instead of them, or -1. */
+	public static int drawnAs(int entityId) {
+		Integer body = STAND_INS.get(entityId);
+		return body == null ? -1 : body;
 	}
 }

@@ -10,7 +10,6 @@ import java.util.Set;
 import net.minecraft.client.model.Model;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.geom.ModelPart;
-import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.Level;
@@ -32,6 +31,9 @@ import org.joml.Vector3f;
  * <p>Armor and other layers (horse armor, a llama's carpet, a horse's markings, a villager's clothes) burn the same
  * way, each on a copy of its own texture, placed by the model it is drawn on: a layer model's parts sit at the same
  * pivots as the mob's, so they follow the same bodies.
+ *
+ * <p>A body whose model draws several parts from one patch of the texture (a cow's four legs) gets the mob's texture
+ * stacked several times, one band each (see SkinBands), so blood and burns on one leg stay on that leg.
  */
 final class Scorch {
 	/** How dark each stage is: the burnt pixels themselves, then the two rings around them. */
@@ -43,8 +45,12 @@ final class Scorch {
 	/** The burnt copy's texture id; its type is the game version's own resource id class. */
 	final Object id;
 	private final NativeImage original;
-	private final DynamicTexture texture;
-	private final int width, height;
+	/** A texture whose pixels this changes (each game version's own kind; see Compat#newTexture). */
+	private final Object texture;
+	/** The texture's size; the copy is {@code rows} high, the texture once per band. */
+	private final int width, height, rows;
+	/** The bands of the mob's own skin, or null when it has none (and for every layer). */
+	final SkinBands bands;
 	private final boolean[] burnt;
 	private final byte[] distance;
 	private boolean closed;
@@ -61,18 +67,20 @@ final class Scorch {
 	private final Vector3f point = new Vector3f();
 	private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
 
-	private Scorch(NativeImage original, Model model, Set<ModelPart> drawnParts) {
+	private Scorch(NativeImage original, Model model, Set<ModelPart> drawnParts, SkinBands bands) {
 		this.original = original;
 		this.model = model;
 		this.drawnParts = drawnParts;
+		this.bands = bands;
 		width = original.getWidth();
 		height = original.getHeight();
-		burnt = new boolean[width * height];
-		distance = new byte[width * height];
-		NativeImage copy = new NativeImage(width, height, false);
-		for (int y = 0; y < height; y++) {
+		rows = height * (bands == null ? 1 : bands.count);
+		burnt = new boolean[width * rows];
+		distance = new byte[width * rows];
+		NativeImage copy = new NativeImage(width, rows, false);
+		for (int y = 0; y < rows; y++) {
 			for (int x = 0; x < width; x++) {
-				Compat.setPixel(copy, x, y, Compat.getPixel(original, x, y));
+				Compat.setPixel(copy, x, y, Compat.getPixel(original, x, y % height));
 			}
 		}
 		texture = Compat.newTexture("frostfleeelib scorch", copy);
@@ -81,17 +89,26 @@ final class Scorch {
 
 	/** A scorchable copy of a texture, or null when its pixels cannot be read (a player's skin, say). */
 	static Scorch of(Object base) {
-		return of(base, null, null);
+		return of(base, null, null, null);
+	}
+
+	/** The same for the mob's own skin, stacked once per band when it has bands. */
+	static Scorch of(Object base, SkinBands bands) {
+		return of(base, null, null, bands);
 	}
 
 	/** The same for a layer: its texture, the model it is drawn on, and which of that model's parts it covers. */
 	static Scorch of(Object base, Model model, Set<ModelPart> drawnParts) {
+		return of(base, model, drawnParts, null);
+	}
+
+	private static Scorch of(Object base, Model model, Set<ModelPart> drawnParts, SkinBands bands) {
 		if (base == null) {
 			return null;
 		}
 		try {
 			try (InputStream in = Compat.openResource(base)) {
-				return in == null ? null : new Scorch(NativeImage.read(in), model, drawnParts);
+				return in == null ? null : new Scorch(NativeImage.read(in), model, drawnParts, bands);
 			}
 		} catch (Exception e) {
 			return null;
@@ -125,21 +142,102 @@ final class Scorch {
 			return;
 		}
 		if (blood == null) {
-			blood = new float[width * height];
+			blood = new float[width * rows];
 		}
 		java.util.Random random = new java.util.Random(seed);
-		BloodPaint.blobs(original, blood, width, height, random, blobs, null, 1.0F);
+		// The first band: the same splotches a living mob of this texture shows.
+		BloodPaint.blobs(original, blood, width, rows, random, blobs, new int[] {0, 0, width, height}, 1.0F);
 		if (wound != null && woundBlobs > 0) {
 			java.util.List<int[]> rects = new java.util.ArrayList<>();
 			faces(wound, rects);
 			for (int i = 0; i < woundBlobs && !rects.isEmpty(); i++) {
-				BloodPaint.blobs(original, blood, width, height, random, 1, rects.get(random.nextInt(rects.size())), 1.5F);
+				BloodPaint.blobs(original, blood, width, rows, random, 1, rects.get(random.nextInt(rects.size())), 1.5F);
+			}
+		}
+		if (bands != null && blobs > 0) {
+			// Every other band gets splotches of its own, as many for its size, kept on the parts it is the skin of.
+			float[] own = new float[width * height];
+			for (int b = 1; b < bands.count; b++) {
+				java.util.Arrays.fill(own, 0.0F);
+				BloodPaint.blobs(original, own, width, height, new java.util.Random(seed * 31 + b), blobs, null, 1.0F);
+				java.util.List<int[]> rects = new java.util.ArrayList<>();
+				for (ModelPart owner : bands.owners(b)) {
+					patches(owner, b, rects);
+				}
+				for (int[] r : rects) {
+					for (int y = Math.max(0, r[1]); y < Math.min(height, r[3]); y++) {
+						for (int x = Math.max(0, r[0]); x < Math.min(width, r[2]); x++) {
+							int at = (y + b * height) * width + x;
+							blood[at] = Math.max(blood[at], own[y * width + x]);
+						}
+					}
+				}
 			}
 		}
 		repaint();
 	}
 
-	/** The texture patches of a part's faces (of its halves, for a limb cut in two), as {x0, y0, x1, y1}. */
+	/** For the self-test: how many bands after the first have blood that differs from the first band's on their parts. */
+	int bandsWithOwnBlood() {
+		if (bands == null || blood == null) {
+			return 0;
+		}
+		int differ = 0;
+		for (int b = 1; b < bands.count; b++) {
+			java.util.List<int[]> rects = new java.util.ArrayList<>();
+			for (ModelPart owner : bands.owners(b)) {
+				patches(owner, b, rects);
+			}
+			boolean different = false;
+			for (int[] r : rects) {
+				for (int y = Math.max(0, r[1]); y < Math.min(height, r[3]) && !different; y++) {
+					for (int x = Math.max(0, r[0]); x < Math.min(width, r[2]); x++) {
+						if (blood[(y + b * height) * width + x] != blood[y * width + x]) {
+							different = true;
+							break;
+						}
+					}
+				}
+			}
+			if (different) {
+				differ++;
+			}
+		}
+		return differ;
+	}
+
+	/** The texture patches of a part and of what it carries in the same band, as {x0, y0, x1, y1} on the texture itself. */
+	private void patches(ModelPart part, int band, java.util.List<int[]> rects) {
+		for (ModelPart.Cube cube : SkinBands.cubes(part)) {
+			for (ModelPart.Polygon face : Compat.polygons(cube)) {
+				int[] rect = rect(face);
+				if (rect != null) {
+					rects.add(rect);
+				}
+			}
+		}
+		for (ModelPart child : ((ModelPartAccessor) (Object) part).frostfleeelib$children().values()) {
+			if (bands.bandOf(child) == band) {
+				patches(child, band, rects);
+			}
+		}
+	}
+
+	/** A face's texture patch in pixels, or null for a face with none. */
+	private int[] rect(ModelPart.Polygon face) {
+		ModelPart.Vertex[] v = Compat.vertices(face);
+		if (v.length < 4) {
+			return null;
+		}
+		int x0 = (int) Math.floor(Math.min(Compat.vu(v[0]), Compat.vu(v[1])) * width), x1 = (int) Math.ceil(Math.max(Compat.vu(v[0]), Compat.vu(v[1])) * width);
+		int y0 = (int) Math.floor(Math.min(Compat.vv(v[1]), Compat.vv(v[2])) * height), y1 = (int) Math.ceil(Math.max(Compat.vv(v[1]), Compat.vv(v[2])) * height);
+		return new int[] {x0, y0, x1, y1};
+	}
+
+	/**
+	 * The texture patches of a part's faces (of its halves, for a limb cut in two), as {x0, y0, x1, y1}, in the part's
+	 * own band.
+	 */
 	private void faces(ModelPart part, java.util.List<int[]> rects) {
 		ModelPartAccessor access = (ModelPartAccessor) (Object) part;
 		Map<String, ModelPart> children = access.frostfleeelib$children();
@@ -149,16 +247,12 @@ final class Scorch {
 			}
 			return;
 		}
-		for (ModelPart.Cube cube : access.frostfleeelib$cubes()) {
+		int offset = bands == null ? 0 : bands.bandOf(part) * height;
+		for (ModelPart.Cube cube : SkinBands.cubes(part)) {
 			for (ModelPart.Polygon face : Compat.polygons(cube)) {
-				ModelPart.Vertex[] v = Compat.vertices(face);
-				if (v.length < 4) {
-					continue;
-				}
-				int x0 = (int) Math.floor(Math.min(Compat.vu(v[0]), Compat.vu(v[1])) * width), x1 = (int) Math.ceil(Math.max(Compat.vu(v[0]), Compat.vu(v[1])) * width);
-				int y0 = (int) Math.floor(Math.min(Compat.vv(v[1]), Compat.vv(v[2])) * height), y1 = (int) Math.ceil(Math.max(Compat.vv(v[1]), Compat.vv(v[2])) * height);
-				if (x1 - x0 >= 2 && y1 - y0 >= 2) {
-					rects.add(new int[] {x0, y0, x1, y1});
+				int[] r = rect(face);
+				if (r != null && r[2] - r[0] >= 2 && r[3] - r[1] >= 2) {
+					rects.add(new int[] {r[0], r[1] + offset, r[2], r[3] + offset});
 				}
 			}
 		}
@@ -213,9 +307,10 @@ final class Scorch {
 		Map<String, ModelPart> children = access.frostfleeelib$children();
 		// A limb cut in two is drawn as its halves, not as itself.
 		if (!children.containsKey(LimbSplitter.UPPER)) {
-			for (ModelPart.Cube cube : access.frostfleeelib$cubes()) {
+			int offset = bands == null ? 0 : bands.bandOf(part) * height * width;
+			for (ModelPart.Cube cube : SkinBands.cubes(part)) {
 				for (ModelPart.Polygon face : Compat.polygons(cube)) {
-					changed |= burn(face, space, level, origin);
+					changed |= burn(face, space, level, origin, offset);
 				}
 			}
 		}
@@ -228,7 +323,7 @@ final class Scorch {
 	}
 
 	/** One face of a cube: the patch of texture it shows, each pixel of it placed on the face and tested. */
-	private boolean burn(ModelPart.Polygon face, Matrix4f space, Level level, Body origin) {
+	private boolean burn(ModelPart.Polygon face, Matrix4f space, Level level, Body origin, int offset) {
 		ModelPart.Vertex[] v = Compat.vertices(face);
 		if (v.length < 4) {
 			return false;
@@ -244,7 +339,7 @@ final class Scorch {
 		boolean changed = false;
 		for (int y = y0; y < y1; y++) {
 			for (int x = x0; x < x1; x++) {
-				int at = y * width + x;
+				int at = offset + y * width + x;
 				if (burnt[at]) {
 					continue;
 				}
@@ -273,7 +368,7 @@ final class Scorch {
 		}
 		// Spread outwards one pixel at a time, as far as the outer ring reaches.
 		for (int step = 1; step <= far; step++) {
-			for (int y = 0; y < height; y++) {
+			for (int y = 0; y < rows; y++) {
 				for (int x = 0; x < width; x++) {
 					int at = y * width + x;
 					if (distance[at] <= step) {
@@ -283,7 +378,8 @@ final class Scorch {
 					for (int oy = -1; oy <= 1 && !near; oy++) {
 						for (int ox = -1; ox <= 1; ox++) {
 							int nx = x + ox, ny = y + oy;
-							if (nx >= 0 && ny >= 0 && nx < width && ny < height && distance[ny * width + nx] == step - 1) {
+							// Not across into the next band: that is another copy of the texture.
+							if (nx >= 0 && ny >= 0 && nx < width && ny < rows && ny / height == y / height && distance[ny * width + nx] == step - 1) {
 								near = true;
 								break;
 							}
@@ -295,15 +391,15 @@ final class Scorch {
 				}
 			}
 		}
-		NativeImage pixels = texture.getPixels();
+		NativeImage pixels = Compat.texturePixels(texture);
 		if (pixels == null) {
 			return;
 		}
-		for (int y = 0; y < height; y++) {
+		for (int y = 0; y < rows; y++) {
 			for (int x = 0; x < width; x++) {
 				int d = distance[y * width + x];
 				float keep = d == 0 ? BURNT : d <= RING ? RING_NEAR : d <= far ? RING_FAR : 1.0F;
-				int argb = Compat.getPixel(original, x, y);
+				int argb = Compat.getPixel(original, x, y % height);
 				if (blood != null) {
 					argb = BloodPaint.blend(argb, blood[y * width + x]);
 				}
@@ -311,7 +407,7 @@ final class Scorch {
 				Compat.setPixel(pixels, x, y, argb & 0xFF000000 | r << 16 | g << 8 | b);
 			}
 		}
-		texture.upload();
+		Compat.uploadTexture(texture);
 	}
 
 	static ModelPart find(ModelPart root, String[] path) {

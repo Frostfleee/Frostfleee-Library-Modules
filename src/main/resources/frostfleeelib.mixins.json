@@ -3,6 +3,7 @@
 	"package": "com.frostfleee.lib.mixin",
 	"compatibilityLevel": "JAVA_25",
 	"mixins": [
+		"EnvironmentAttributeSafeReadMixin",
 		"ExplosionMixin"
 	],
 	"client": [
@@ -19,6 +20,7 @@
 		"EntityRenderStateMixin",
 		"HeldItemBurnMixin",
 		"HorseMarkingBurnMixin",
+		"InventoryPreviewMixin",
 		"LivingEntityMixin",
 		"LivingEntityRendererAccessor",
 		"LivingEntityRendererMixin",

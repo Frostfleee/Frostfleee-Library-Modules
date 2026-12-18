@@ -50,6 +50,8 @@ public final class Joint {
 	double m00, m01, m02, m11, m12, m22;
 	double px, py, pz;
 	final AngleRow axis1 = new AngleRow(), axis2 = new AngleRow(), limit1 = new AngleRow(), limit2 = new AngleRow();
+	/** How far past its stop (radians) PhysicsWorld.projectHinge or projectSwing left it last step; NaN before its first. */
+	double projectedPast = Double.NaN;
 
 	// The muscle: a spring that turns B towards a wanted orientation relative to A, with a ceiling on its torque.
 	double motorX, motorY, motorZ, motorW = 1.0;
@@ -103,6 +105,20 @@ public final class Joint {
 	 */
 	public double[] localFrame() {
 		return new double[] {ax, ay, az, tax, tay, taz, sax, say, saz, bx, by, bz, tbx, tby, tbz, sbx, sby, sbz};
+	}
+
+	/**
+	 * Where the joint's anchor is now in the world, as body A carries it (onParent) or as body B does: once the joint has
+	 * let go these drift apart, one on each side of the cut.
+	 */
+	public double[] anchorInWorld(boolean onParent) {
+		Body body = onParent ? a : b;
+		double lx = onParent ? ax : bx, ly = onParent ? ay : by, lz = onParent ? az : bz;
+		double qx = body.qx, qy = body.qy, qz = body.qz, qw = body.qw;
+		// v + 2w(q × v) + 2q × (q × v)
+		double cx = qy * lz - qz * ly, cy = qz * lx - qx * lz, cz = qx * ly - qy * lx;
+		double ccx = qy * cz - qz * cy, ccy = qz * cx - qx * cz, ccz = qx * cy - qy * cx;
+		return new double[] {body.x + lx + 2.0 * (qw * cx + ccx), body.y + ly + 2.0 * (qw * cy + ccy), body.z + lz + 2.0 * (qw * cz + ccz)};
 	}
 
 	/** A joint made from {@link #localFrame()}: the frame is given in each body's own space, so it fits any placement. */
@@ -168,10 +184,15 @@ public final class Joint {
 		wake();
 	}
 
+	/** Whether there is nothing to solve: it is broken, or the piece it is in lies still on its own. */
+	boolean idle() {
+		return broken || a.resting && b.resting;
+	}
+
 	/** A change to a muscle has to reach a body that has gone to sleep. */
 	private void wake() {
-		if (b.island != null && b.island.asleep) {
-			b.island.wake();
+		if (b.island != null && (b.island.asleep || b.resting)) {
+			b.island.wake(b.index);
 		}
 	}
 

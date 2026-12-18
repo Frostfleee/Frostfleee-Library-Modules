@@ -25,6 +25,18 @@ abstract class EntityRenderStateMixin implements RagdollRenderData.Holder {
 	private boolean frostfleeelib$arrowsOnDead;
 	@Unique
 	private int frostfleeelib$wounds;
+	@Unique
+	private net.minecraft.world.entity.LivingEntity frostfleeelib$woundedEntity;
+
+	@Override
+	public net.minecraft.world.entity.LivingEntity frostfleeelib$woundedEntity() {
+		return frostfleeelib$woundedEntity;
+	}
+
+	@Override
+	public void frostfleeelib$setWoundedEntity(net.minecraft.world.entity.LivingEntity entity) {
+		frostfleeelib$woundedEntity = entity;
+	}
 
 	@Override
 	public int frostfleeelib$wounds() {

@@ -44,6 +44,16 @@ final class PhysicsRagdoll {
 	 * @param splitY where the part is cut into two halves (its own Y, in pixels) when it is a limb with a knee or
 	 *               an elbow, else NaN
 	 */
+	/** A part of a resource pack's model that no body drives, and the pose the pack's animations gave it (see RagdollBuilder.packPose). */
+	record PackPart(String[] path, float[] pose, boolean visible) {
+	}
+
+	/**
+	 * For each resource pack model (Entity Model Features) this body is drawn with, the mob's own and its layers': the pose
+	 * its undriven parts are put back to before every frame. Empty for any other model.
+	 */
+	final Map<ModelPart, List<PackPart>> packPoses = new IdentityHashMap<>();
+
 	record Link(String[] path, int body, Matrix4f offset, Rest rest, float splitY, boolean hidden) {
 	}
 
@@ -73,8 +83,8 @@ final class PhysicsRagdoll {
 	private int[] upAxis;
 	/** What each body is (head, body, arm, leg), in body order. */
 	JointRole[] roles;
-	/** How many ticks in a row some part of the body has been in lava. */
-	int lavaTicks;
+	/** For each part, how many ticks in a row its piece has had some part in lava: a part that came off sinks on its own. */
+	int[] lavaTicks;
 	/**
 	 * Do not draw the head's own cube: a snow golem's pumpkin is drawn around its snow head, and once the head has
 	 * rolled off the body the snow shows through the pumpkin's underside. A sheared golem keeps its head.
@@ -108,6 +118,38 @@ final class PhysicsRagdoll {
 	/** The texture the mob is drawn with, noted each frame, and this body's own burnt copy of it once it has one. */
 	Object baseTexture;
 	/**
+	 * Whether the body was in plain view of the camera last frame, and whether its own model was posed for drawing since
+	 * then (see frameCheck): a body in view that is not drawn flickers (GitHub issue 7, with VulkanMod).
+	 */
+	private boolean inViewLastFrame, drawnThisFrame;
+	/** For the self-test: frames this body was in plain view, and of those, frames it was not drawn. */
+	public static long framesInView, framesMissed;
+
+	/**
+	 * Once a frame, when the game asks whether to draw the mob, before anything is drawn: closes the last frame (in view
+	 * and not drawn is a missed frame) and notes whether the body is in plain view now (its middle within 30 degrees of
+	 * the look and 40 blocks).
+	 */
+	void frameCheck(double camX, double camY, double camZ, net.minecraft.world.phys.Vec3 look) {
+		if (inViewLastFrame) {
+			framesInView++;
+			if (!drawnThisFrame) {
+				framesMissed++;
+			}
+		}
+		drawnThisFrame = false;
+		inViewLastFrame = false;
+		if (!built() || failed || look == null) {
+			return;
+		}
+		net.minecraft.world.phys.Vec3 middle = bounds().getCenter();
+		double dx = middle.x - camX, dy = middle.y - camY, dz = middle.z - camZ;
+		double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+		inViewLastFrame = distance > 2.0 && distance < 40.0 && (dx * look.x + dy * look.y + dz * look.z) / distance > Math.cos(Math.toRadians(30.0));
+	}
+	/** The game's own texture for the mob, before a resource pack's variant of it (ETF) took its place in baseTexture. */
+	Object gameTexture;
+	/**
 	 * The textures each model of the body is drawn with besides its own (armor, clothes, markings), for the outline. A
 	 * layer often draws the mob's own model again with another texture: a villager's clothes are its own model.
 	 */
@@ -124,6 +166,43 @@ final class PhysicsRagdoll {
 	}
 	Scorch scorch;
 	private boolean scorchFailed;
+	/**
+	 * Whether the mob's texture was just chosen as the body's own copy, and what the draw that uses it is drawn with (a
+	 * buffer or a render type): only that draw takes each repeated part's own patch of the copy (see SkinBands).
+	 */
+	boolean skinNext;
+	Object skinType;
+
+	/** The bands of this body's own skin, or null when no two of its parts share texture (see SkinBands). */
+	private SkinBands skinBands() {
+		if (mainModel == null || !built()) {
+			return null;
+		}
+		List<String[]> paths = new ArrayList<>();
+		for (Link link : links) {
+			paths.add(link.path());
+		}
+		return SkinBands.of(Compat.root(mainModel), paths);
+	}
+
+	/** Draws the mob's own model from its skin's bands when this draw is the skin's. */
+	void drawSkin(Model model, Object drawnWith, boolean firstIsSkin) {
+		if (drawnWith == null || model != mainModel || scorch == null || scorch.bands == null) {
+			return;
+		}
+		if (firstIsSkin && skinNext) {
+			skinType = drawnWith;
+			skinNext = false;
+		}
+		if (drawnWith == skinType) {
+			scorch.bands.use(Compat.root(model));
+		}
+	}
+
+	/** For the self-test: how many bands the skin has (1 for none), and how many of the others bleed their own way. */
+	int[] skinBandReport() {
+		return scorch == null || scorch.bands == null ? new int[] {1, 0} : new int[] {scorch.bands.count, scorch.bandsWithOwnBlood()};
+	}
 
 	/** Which bodies have been in lava, in body order; null until one has. A held item burns with the hand that held it. */
 	boolean[] burnt;
@@ -156,7 +235,7 @@ final class PhysicsRagdoll {
 	/** Burns the pixels that are in lava this tick, on the body and on every layer it wears. */
 	void scorchTick() {
 		if (scorch == null && !scorchFailed) {
-			scorch = Scorch.of(baseTexture);
+			scorch = Scorch.of(baseTexture, skinBands());
 			// A texture that cannot be read (a player's skin) leaves the whole body darkened instead.
 			scorchFailed = scorch == null && baseTexture != null;
 		}
@@ -348,7 +427,13 @@ final class PhysicsRagdoll {
 	Vec3 seatThrow;
 	/** Whether this mob has blood (see Blood), the body the killing blow struck, and how long it has dripped. */
 	boolean bleeds;
+	/** The entity's hurt time last tick, for a living body the server runs: a new hurt (a hit, a fall) bleeds. */
+	int lastHurtTime;
 	int bleedingBody = -1;
+	/** With Dismemberment: the joints let go where the head and limbs came off, which bleed from both sides (see Blood). */
+	com.frostfleee.lib.physics.Joint[] cuts = new com.frostfleee.lib.physics.Joint[0];
+	/** For the self-test: how many parts came off this body. */
+	int partsOff;
 	int bleedTicks;
 	/** How many stains of the pool under the wound have spread so far. */
 	int pooled;
@@ -365,11 +450,15 @@ final class PhysicsRagdoll {
 		}
 		bloodPainted = true;
 		if (scorch == null && !scorchFailed) {
-			scorch = Scorch.of(baseTexture);
+			scorch = Scorch.of(baseTexture, skinBands());
 			scorchFailed = scorch == null;
 		}
 		if (scorch != null) {
 			scorch.bleed(Wounds.seed(baseTexture, Wounds.pattern(entity)), Wounds.DEAD_BLOBS, partOf(bleedingBody), 3);
+			// Each part that came off (Dismemberment) is bloody where it was cut.
+			for (int i = 0; i < cuts.length; i++) {
+				scorch.bleed(entity.getUUID().getLeastSignificantBits() + i, 0, partOf(java.util.Arrays.asList(bodies).indexOf(cuts[i].b)), 2);
+			}
 		}
 	}
 
@@ -406,6 +495,8 @@ final class PhysicsRagdoll {
 
 	/** Built again (see {@link #unbuild}): what the first build already did once, like the blood of the blow, is not done twice. */
 	boolean rebuilt;
+	/** Built from a resource pack's model (Entity Model Features): its limbs stay straight, with no knees or elbows. */
+	boolean packModel;
 
 	/** Whether this body has knees and elbows: arms and legs in two parts each. */
 	boolean bends() {
@@ -429,6 +520,7 @@ final class PhysicsRagdoll {
 		remoteRelative = null;
 		special = null;
 		reflexes = null;
+		cuts = new com.frostfleee.lib.physics.Joint[0];
 		rebuilt = true;
 	}
 
@@ -444,6 +536,8 @@ final class PhysicsRagdoll {
 		across = new double[bodies.length];
 		lowered = new double[bodies.length];
 		upAxis = new int[bodies.length];
+		lavaTicks = new int[bodies.length];
+		piecesSeen = null;
 		java.util.Arrays.fill(stretch, 1.0);
 		java.util.Arrays.fill(across, 1.0);
 		java.util.Arrays.fill(upAxis, -1);
@@ -505,7 +599,28 @@ final class PhysicsRagdoll {
 				f[k + 2] += dz;
 			}
 		}
-		island.asleep = false;
+		island.wake();
+	}
+
+	/** For the self-test only: moves the piece with this part, as if it had been carried there. */
+	void movePieceForTest(int part, double dx, double dy, double dz) {
+		int[] groups = island.groups();
+		for (int i = 0; i < bodies.length; i++) {
+			if (groups[i] != groups[part]) {
+				continue;
+			}
+			Body b = bodies[i];
+			b.x += dx;
+			b.y += dy;
+			b.z += dz;
+			b.vx = b.vy = b.vz = 0.0;
+			for (double[] f : frames) {
+				f[i * 7] += dx;
+				f[i * 7 + 1] += dy;
+				f[i * 7 + 2] += dz;
+			}
+		}
+		island.wake();
 	}
 
 	/** The server's body this one follows instead of being simulated here (see RemoteRagdolls), or null. */
@@ -557,6 +672,163 @@ final class PhysicsRagdoll {
 			}
 			RagdollClient.LOGGER.info("[physics] {} follows the server's body (parts {}):{}", EntityFilter.idOf(entity.getType()), String.join(" ", server.keys), parts);
 		}
+	}
+
+	/** What the server last said about which parts are joined, already taken over here (see {@link #followPieces}). */
+	private int[] piecesSeen;
+
+	/**
+	 * A body the server runs comes apart here as it did there: every joint between two parts the server has in different
+	 * pieces lets go, and a part that vanished there vanishes here with its puff. Without this a skeleton's bones, or a
+	 * cut-off arm, were still drawn, outlined and aimed at as parts of the body.
+	 */
+	void followPieces() {
+		int[] pieces = remote.pieces;
+		if (pieces == null || pieces == piecesSeen || !built()) {
+			return;
+		}
+		piecesSeen = pieces;
+		for (Joint joint : island.joints) {
+			int a = pieceOf(pieces, joint.a), b = pieceOf(pieces, joint.b);
+			if (a < 0 || b < 0 || a == com.frostfleee.lib.net.RagdollMessages.GONE || b == com.frostfleee.lib.net.RagdollMessages.GONE) {
+				continue;
+			}
+			if (a != b && !joint.broken) {
+				island.release(joint);
+			} else if (a == b) {
+				island.join(joint);
+			}
+		}
+		for (int i = 0; i < bodies.length; i++) {
+			if (!bodies[i].gone && pieceOf(pieces, bodies[i]) == com.frostfleee.lib.net.RagdollMessages.GONE) {
+				vanishPiece(i, true);
+			}
+		}
+		// It is never simulated here.
+		island.asleep = true;
+	}
+
+	/** Which of the server's pieces a part is in; a part the server has none for goes with the torso. */
+	private int pieceOf(int[] pieces, Body body) {
+		int at = java.util.Arrays.asList(bodies).indexOf(body);
+		int server = at < 0 ? -1 : remoteIndex[at];
+		if (server < 0) {
+			server = remoteIndex[torso];
+		}
+		return server < 0 || server >= pieces.length ? -1 : pieces[server];
+	}
+
+	/** This client's part for one of the server's, or -1. */
+	int bodyOfServer(int part) {
+		for (int i = 0; i < bodies.length; i++) {
+			if (serverIndexOf(i) == part) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	/** The piece with this part vanishes on its own, the rest of the body stays. */
+	private void vanishPiece(int part, boolean puff) {
+		if (puff) {
+			puff(island.groups()[part]);
+		}
+		island.vanish(part);
+	}
+
+	/**
+	 * Once a tick, for a body this client runs that came apart: each piece ends on its own when it has sunk in lava (Sink
+	 * in Lava), with its puff, or when the ground under it is no longer loaded. The other pieces stay.
+	 */
+	void vanishPieces(com.frostfleee.lib.core.RagdollConfig config) {
+		if (remote != null || failed || !built() || !island.apart()) {
+			return;
+		}
+		int[] groups = island.groups();
+		for (int i = 0; i < bodies.length; i++) {
+			Body b = bodies[i];
+			if (groups[i] != i || b.gone) {
+				continue;
+			}
+			if (com.frostfleee.lib.core.DeathFluids.goneInLava(lavaTicks[i], config)) {
+				vanishPiece(i, true);
+			} else if (!entity.level().getChunkSource().hasChunk(net.minecraft.util.Mth.floor(b.x) >> 4, net.minecraft.util.Mth.floor(b.z) >> 4)) {
+				vanishPiece(i, false);
+			}
+		}
+	}
+
+	/** The body ends in pieces: each one still there leaves a puff of its own where it lies. */
+	void puffPieces() {
+		int[] groups = island.groups();
+		for (int i = 0; i < bodies.length; i++) {
+			if (groups[i] == i && !bodies[i].gone) {
+				puff(i);
+			}
+		}
+	}
+
+	private void puff(int piece) {
+		if (SelfTest.ANY) {
+			PiecesTest.PUFFS.merge(entity.getId(), 1, Integer::sum);
+		}
+		int[] groups = island.groups();
+		double minX = Double.MAX_VALUE, minY = Double.MAX_VALUE, minZ = Double.MAX_VALUE;
+		double maxX = -Double.MAX_VALUE, maxY = -Double.MAX_VALUE, maxZ = -Double.MAX_VALUE;
+		for (int i = piece; i < bodies.length; i++) {
+			if (groups[i] != piece) {
+				continue;
+			}
+			Body b = bodies[i];
+			// About its box as it lies: its height is exact, sideways it is taken as round.
+			double up = b.halfHeight(), side = Math.min(Math.max(b.hx, b.hz), Math.max(b.hy, Math.min(b.hx, b.hz)));
+			minX = Math.min(minX, b.x - side);
+			minY = Math.min(minY, b.y - up);
+			minZ = Math.min(minZ, b.z - side);
+			maxX = Math.max(maxX, b.x + side);
+			maxY = Math.max(maxY, b.y + up);
+			maxZ = Math.max(maxZ, b.z + side);
+		}
+		Vec3 under = new Vec3((minX + maxX) / 2.0, minY, (minZ + maxZ) / 2.0);
+		double width = Math.max(0.15, Math.max(maxX - minX, maxZ - minZ) / 2.0), height = Math.max(0.2, maxY - minY);
+		if (piece == torso) {
+			DeathParticles.spawn(entity.level(), under, new com.frostfleee.lib.core.RagdollPose(), width, height, entity.getRandom());
+		} else {
+			DeathParticles.spawnPart(entity.level(), under, width, height, entity.getRandom());
+		}
+	}
+
+	/**
+	 * How far (squared) this body is from a point, to tell whether it is near enough to draw: a whole body from the middle
+	 * of it, one that came apart from its nearest piece. The middle between a torso carried away and the head left
+	 * lying was far from both, and neither was drawn any more.
+	 */
+	Vec3 nearestTo(double x, double y, double z) {
+		if (!island.apart()) {
+			return bounds().getCenter();
+		}
+		Body nearest = bodies[torso];
+		double best = Double.MAX_VALUE;
+		for (Body b : bodies) {
+			double d = (b.x - x) * (b.x - x) + (b.y - y) * (b.y - y) + (b.z - z) * (b.z - z);
+			if (!b.gone && d < best) {
+				best = d;
+				nearest = b;
+			}
+		}
+		return new Vec3(nearest.x, nearest.y, nearest.z);
+	}
+
+	/** Which part moves each driven part of a model as last drawn; a part not listed goes with the one it hangs from. */
+	Map<ModelPart, Integer> drivenParts(ModelPart root) {
+		Map<ModelPart, Integer> driven = new IdentityHashMap<>();
+		Binding[] bound = bindings.get(root);
+		if (bound != null) {
+			for (Binding b : bound) {
+				driven.put(b.part, b.link.body());
+			}
+		}
+		return driven;
 	}
 
 	/** The server's body that this body follows, or -1. */
@@ -705,6 +977,9 @@ final class PhysicsRagdoll {
 		double minX = Double.MAX_VALUE, minY = Double.MAX_VALUE, minZ = Double.MAX_VALUE;
 		double maxX = -Double.MAX_VALUE, maxY = -Double.MAX_VALUE, maxZ = -Double.MAX_VALUE;
 		for (Body b : bodies) {
+			if (b.gone && !island.allGone()) {
+				continue;
+			}
 			double reach = Math.sqrt(b.hx * b.hx + b.hy * b.hy + b.hz * b.hz) + 0.25;
 			minX = Math.min(minX, b.x - reach);
 			minY = Math.min(minY, b.y - reach);
@@ -724,6 +999,9 @@ final class PhysicsRagdoll {
 	 * @return false when nothing was written: a shadow pass before any normal one leaves the game's pose
 	 */
 	boolean write(Model model, Matrix4f pose, boolean shadow) {
+		if (!shadow && model == mainModel) {
+			drawnThisFrame = true;
+		}
 		if (shadow) {
 			if (model == mainModel) {
 				viewing = shadowView(pose);
@@ -742,6 +1020,7 @@ final class PhysicsRagdoll {
 			}
 		}
 		ModelPart root = Compat.root(model);
+		restorePackPose(root, shadow);
 		Binding[] bound = bindings.get(root);
 		if (bound == null) {
 			bound = bind(root);
@@ -814,11 +1093,75 @@ final class PhysicsRagdoll {
 			if (b.split != null) {
 				LimbSplitter.show(b.split);
 			}
+			if (bodies[body].gone) {
+				hideGone(root, bound, i);
+			}
 		}
 		if (bound.length == 0 && model != mainModel) {
 			carryWithTorso(root);
 		}
 		return true;
+	}
+
+	/** Leaves a part that vanished on its own out of the drawing, with what is worn or held there. */
+	private void hideGone(ModelPart root, Binding[] bound, int at) {
+		ModelPart part = bound[at].part;
+		boolean carries = false;
+		for (Binding other : bound) {
+			carries |= other.parent == at && !bodies[other.link.body()].gone;
+		}
+		if (!carries) {
+			part.xScale = part.yScale = part.zScale = 0.0F;
+			return;
+		}
+		// Another piece's part hangs from it in the model, and would shrink away with it: only its own boxes are hidden.
+		hideBoxes(root, part, drivenParts(root));
+	}
+
+	private static void hideBoxes(ModelPart root, ModelPart part, Map<ModelPart, Integer> driven) {
+		if (!part.skipDraw) {
+			part.skipDraw = true;
+			HIDDEN.computeIfAbsent(root, r -> new ArrayList<>()).add(part);
+		}
+		for (ModelPart child : ((ModelPartAccessor) (Object) part).frostfleeelib$children().values()) {
+			if (!driven.containsKey(child)) {
+				hideBoxes(root, child, driven);
+			}
+		}
+	}
+
+	/**
+	 * A resource pack's model is put together by its own animations, which are paused on a body, and the game puts every
+	 * part back to its raw pose each frame: the pose the pack gave its parts is put back (the mob's own model's was taken
+	 * when the body was built; a layer's, such as a saddle, the first time it is drawn).
+	 */
+	private void restorePackPose(ModelPart root, boolean shadow) {
+		List<PackPart> parts = packPoses.get(root);
+		if (parts == null) {
+			if (shadow || EmfCompat.vanillaRoot(root) == null || !EmfCompat.animateNow(root)) {
+				return;
+			}
+			parts = RagdollBuilder.packPose(root, java.util.Arrays.asList(links));
+			packPoses.put(root, parts);
+			return;
+		}
+		for (PackPart pack : parts) {
+			ModelPart part = Scorch.find(root, pack.path());
+			if (part == null) {
+				continue;
+			}
+			float[] p = pack.pose();
+			part.x = p[0];
+			part.y = p[1];
+			part.z = p[2];
+			part.xRot = p[3];
+			part.yRot = p[4];
+			part.zRot = p[5];
+			part.xScale = p[6];
+			part.yScale = p[7];
+			part.zScale = p[8];
+			part.visible = pack.visible();
+		}
 	}
 
 	private double entityX() {
@@ -1183,6 +1526,14 @@ final class PhysicsRagdoll {
 			}
 		}
 		RagdollClient.LOGGER.warn(out.toString());
+	}
+
+	String shakeReport() {
+		StringBuilder out = new StringBuilder(String.format(java.util.Locale.ROOT, "physics tick %d", ticksRun));
+		for (Body b : bodies) {
+			out.append(String.format(java.util.Locale.ROOT, "; at %.2f %.2f %.2f v %.1f %.1f %.1f w %.1f %.1f %.1f", b.x, b.y, b.z, b.vx, b.vy, b.vz, b.wx, b.wy, b.wz));
+		}
+		return out.toString();
 	}
 
 	String watchReport(Object key) {

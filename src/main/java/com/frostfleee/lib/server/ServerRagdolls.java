@@ -78,6 +78,32 @@ public final class ServerRagdolls {
 	 * @return the body, or null when it could not be built
 	 */
 	public static ServerRagdoll start(LivingEntity entity, boolean living) {
+		return start(entity, living, entity.getId());
+	}
+
+	/**
+	 * As {@link #start(LivingEntity, boolean)}, but players are told of the body under a network id of its own instead
+	 * of the entity's: a body that outlives its entity (a player's corpse with their items, which stays after they
+	 * respawn, and a respawned player keeps their old entity id) must not share it. The mod then tells its players what
+	 * to draw it as (Ragdoll Stuff's corpse message); {@link #of} still finds it by the entity it was made from.
+	 *
+	 * @param networkId an id no entity has, such as one from {@link #freshId}
+	 */
+	public static ServerRagdoll start(LivingEntity entity, boolean living, int networkId) {
+		// A corpse has knees and elbows when Ragdoll Deaths' Knees and Elbows is on and Dismemberment off (its arms and legs
+		// in two hinged parts, measured as the client builds them); a living ragdoll keeps whole limbs.
+		return start(entity, living, networkId, !living && com.frostfleee.lib.core.DeathSettings.get().bends());
+	}
+
+	/**
+	 * A saved corpse's body, made of the same parts as the body it had, whatever Ragdoll Deaths' settings say now: with
+	 * knees and elbows if that one had them. Then {@link #continueFrom} and {@link #comeApart} put it back as it lay.
+	 */
+	public static ServerRagdoll startAgain(LivingEntity entity, String[] earlierKeys) {
+		return start(entity, false, entity.getId(), hadKnees(earlierKeys));
+	}
+
+	private static ServerRagdoll start(LivingEntity entity, boolean living, int networkId, boolean knees) {
 		if (!(entity.level() instanceof ServerLevel level)) {
 			return null;
 		}
@@ -86,9 +112,7 @@ public final class ServerRagdolls {
 			return existing;
 		}
 		String id = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();
-		// A corpse has knees and elbows when Ragdoll Deaths' Knees and Elbows is on (its arms and legs in two hinged parts,
-		// measured as the client builds them); a living ragdoll keeps whole limbs.
-		Rig rig = RigBook.find(id, entity.isBaby(), !living && com.frostfleee.lib.core.DeathSettings.get().kneesAndElbows);
+		Rig rig = RigBook.find(id, entity.isBaby(), knees);
 		double height = entity.getDimensions(net.minecraft.world.entity.Pose.STANDING).height();
 		if (rig == null) {
 			rig = Rig.box(id, entity.getDimensions(net.minecraft.world.entity.Pose.STANDING).width(), height);
@@ -122,7 +146,7 @@ public final class ServerRagdolls {
 			island = new Island(bodies, joints);
 			island.ignoreOverlaps();
 		}
-		ServerRagdoll ragdoll = new ServerRagdoll(entity, living, keys, roles, bodies, joints, island);
+		ServerRagdoll ragdoll = new ServerRagdoll(entity, networkId, living, keys, roles, bodies, joints, island);
 		if (!living) {
 			ragdoll.reflexes = reflexes(rig, placed, entity);
 		}
@@ -134,6 +158,16 @@ public final class ServerRagdolls {
 		}
 		return ragdoll;
 	}
+
+	/**
+	 * A network id no entity will ever have: counted down from the top of the int range, where the game's own entity
+	 * counter (counting up from 0) never reaches.
+	 */
+	public static synchronized int freshId() {
+		return nextFreshId--;
+	}
+
+	private static int nextFreshId = Integer.MAX_VALUE - 1;
 
 	/** The rig placed where the entity stands, at its size and weight. */
 	private static Rig.Placed place(LivingEntity entity, Rig rig) {
@@ -203,12 +237,63 @@ public final class ServerRagdolls {
 	 */
 	public static void continueFrom(ServerRagdoll ragdoll, String[] earlierKeys, float[] earlierPose) {
 		LivingEntity entity = ragdoll.entity;
-		Rig earlierRig = RigBook.find(BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString(), entity.isBaby());
+		Rig earlierRig = earlierRig(BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString(), entity.isBaby(), earlierKeys);
 		if (earlierRig == null || earlierPose == null) {
 			return;
 		}
 		// Both at rest where the mob stands now: the new body has not moved yet.
 		carry(place(entity, earlierRig).bodies(), earlierKeys, earlierPose, ragdoll.keys, ragdoll.bodies);
+	}
+
+	/**
+	 * The rig a body with these parts was made from: with knees and elbows if it has lower halves (a saved corpse), else
+	 * the plain one (a living ragdoll). The wrong one put every lower half by the torso.
+	 */
+	static Rig earlierRig(String id, boolean baby, String[] earlierKeys) {
+		return RigBook.find(id, baby, hadKnees(earlierKeys));
+	}
+
+	/** Whether a body with these parts had knees and elbows: it has lower halves. */
+	static boolean hadKnees(String[] keys) {
+		for (String key : keys) {
+			if (key.endsWith(LOWER_SUFFIX)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * After {@link #continueFrom}: the body comes apart where the earlier one had (see ServerRagdoll.pieces), and parts of
+	 * it that had vanished are gone here too. Otherwise its joints would pull parts lying far apart back together.
+	 */
+	public static void comeApart(ServerRagdoll ragdoll, String[] earlierKeys, int[] pieces) {
+		if (pieces == null || pieces.length == 0) {
+			return;
+		}
+		int[] mine = new int[ragdoll.bodies.length];
+		for (int i = 0; i < mine.length; i++) {
+			String key = ragdoll.keys[i];
+			int j = indexOf(earlierKeys, key);
+			if (j < 0 && key.endsWith(LOWER_SUFFIX)) {
+				j = indexOf(earlierKeys, key.substring(0, key.length() - LOWER_SUFFIX.length()));
+			}
+			mine[i] = pieces[j < 0 || j >= pieces.length ? 0 : j];
+		}
+		List<Joint> freed = new ArrayList<>();
+		List<Body> bodies = java.util.Arrays.asList(ragdoll.bodies);
+		for (Joint joint : ragdoll.joints) {
+			if (mine[bodies.indexOf(joint.a)] != mine[bodies.indexOf(joint.b)] && !joint.broken) {
+				ragdoll.island.release(joint);
+				freed.add(joint);
+			}
+		}
+		com.frostfleee.lib.world.Dismemberment.calm(ragdoll.island, freed.toArray(Joint[]::new));
+		for (int i = 0; i < mine.length; i++) {
+			if (mine[i] == com.frostfleee.lib.net.RagdollMessages.GONE && !ragdoll.bodies[i].gone) {
+				ragdoll.island.vanish(i);
+			}
+		}
 	}
 
 	/**
@@ -308,15 +393,26 @@ public final class ServerRagdolls {
 	 * until {@link #drop}.
 	 */
 	public static boolean hold(ServerRagdoll ragdoll, net.minecraft.world.entity.player.Player player, int body, double distance) {
-		// One holder at a time: a body someone holds cannot be taken from them.
-		if (ragdoll.holder != null && ragdoll.holder != player) {
+		int part = Math.max(0, Math.min(body, ragdoll.bodies.length - 1));
+		// One holder at a time: what someone holds cannot be taken from them. A part that came off is held on its own.
+		net.minecraft.world.entity.player.Player holder = ragdoll.holderOf(part);
+		if (holder != null && holder != player || ragdoll.bodies[part].gone) {
 			return false;
 		}
-		ragdoll.holder = player;
-		ragdoll.heldBody = Math.max(0, Math.min(body, ragdoll.bodies.length - 1));
+		ServerRagdoll.Grip grip = ragdoll.gripOf(player);
+		if (grip != null && holder != player) {
+			// Their other hold on this body was on another piece of it.
+			drop(ragdoll, player);
+			grip = null;
+		}
+		if (grip == null) {
+			grip = new ServerRagdoll.Grip(player);
+			ragdoll.grips.add(grip);
+		}
+		grip.body = part;
 		// From one block to the holder's reach for mobs (attributes, weapons and mods change it), with a little room for lag.
-		ragdoll.holdDistance = Math.max(1.0, Math.min(distance, reach(player) + 0.5));
-		ragdoll.island.wake();
+		grip.distance = Math.max(1.0, Math.min(distance, reach(player) + 0.5));
+		ragdoll.island.wake(part);
 		return true;
 	}
 
@@ -326,9 +422,20 @@ public final class ServerRagdolls {
 		return Double.isFinite(reach) && reach > 1.0 ? reach : 1.0;
 	}
 
+	/** This player lets go of the body, if they hold any of it. */
+	public static void drop(ServerRagdoll ragdoll, net.minecraft.world.entity.player.Player player) {
+		ServerRagdoll.Grip grip = ragdoll.gripOf(player);
+		if (grip != null) {
+			ragdoll.grips.remove(grip);
+			com.frostfleee.lib.physics.Hold.release(ragdoll.bodies, grip.body);
+		}
+	}
+
+	/** Everyone lets go of the body. */
 	public static void drop(ServerRagdoll ragdoll) {
-		ragdoll.holder = null;
-		com.frostfleee.lib.physics.Hold.release(ragdoll.bodies);
+		for (ServerRagdoll.Grip grip : List.copyOf(ragdoll.grips)) {
+			drop(ragdoll, grip.player);
+		}
 	}
 
 	/** Advances every body in the level by one tick and tells the listener which moved. */
@@ -355,8 +462,10 @@ public final class ServerRagdolls {
 		}
 		for (int step = 0; step < STEPS_PER_TICK; step++) {
 			for (ServerRagdoll ragdoll : ragdolls) {
-				if (ragdoll.holder != null) {
-					carry(ragdoll);
+				if (!ragdoll.grips.isEmpty()) {
+					for (ServerRagdoll.Grip grip : List.copyOf(ragdoll.grips)) {
+						carry(ragdoll, grip);
+					}
 				}
 			}
 			host.world.step();
@@ -368,11 +477,14 @@ public final class ServerRagdolls {
 		}
 		for (int i = ragdolls.size() - 1; i >= 0; i--) {
 			ServerRagdoll ragdoll = ragdolls.get(i);
-			if (ragdoll.island.failed || ragdoll.bodies[0].y < com.frostfleee.lib.world.WorldCompat.minY(level) - FALL_LIMIT) {
+			if (!ragdoll.island.failed) {
+				vanishPieces(level, ragdoll);
+			}
+			if (ragdoll.island.failed || ragdoll.island.allGone()) {
 				if (ragdoll.island.failed) {
 					Lib.LOGGER.warn("The physics of a {} body broke down; it is removed", BuiltInRegistries.ENTITY_TYPE.getKey(ragdoll.entity.getType()));
 				} else {
-					Lib.LOGGER.info("A {} body fell out of the world at {}; it is removed", BuiltInRegistries.ENTITY_TYPE.getKey(ragdoll.entity.getType()), ragdoll.torso());
+					Lib.LOGGER.info("A {} body fell out of the world (or sank in lava) at {}; it is removed", BuiltInRegistries.ENTITY_TYPE.getKey(ragdoll.entity.getType()), ragdoll.torso());
 				}
 				end(ragdoll);
 				continue;
@@ -388,28 +500,68 @@ public final class ServerRagdolls {
 	}
 
 	/**
+	 * A piece of the body that fell out of the world, or that sank in lava long enough (Sink in Lava), vanishes; the other
+	 * pieces stay. A whole body is one piece, gone when its torso is out (or, in lava, by {@link Corpses#expired}).
+	 */
+	private static void vanishPieces(ServerLevel level, ServerRagdoll ragdoll) {
+		double floor = com.frostfleee.lib.world.WorldCompat.minY(level) - FALL_LIMIT;
+		boolean apart = ragdoll.island.apart();
+		int[] groups = ragdoll.island.groups();
+		for (int i = 0; i < ragdoll.bodies.length; i++) {
+			if (groups[i] != i || ragdoll.bodies[i].gone) {
+				continue;
+			}
+			boolean sunk = apart && sinksInLava(ragdoll) && com.frostfleee.lib.core.DeathFluids.goneInLava(ragdoll.lavaTicks[i], com.frostfleee.lib.core.DeathSettings.get());
+			if (ragdoll.bodies[i].y < floor || sunk) {
+				for (ServerRagdoll.Grip grip : List.copyOf(ragdoll.grips)) {
+					if (groups[grip.body] == i) {
+						drop(ragdoll, grip.player);
+					}
+				}
+				ragdoll.island.vanish(i);
+			}
+		}
+	}
+
+	/** Whether lava takes this body: a dead one, unless the mod that made it keeps it safe there (see {@link #lavaproof}). */
+	private static boolean sinksInLava(ServerRagdoll ragdoll) {
+		return !ragdoll.living && !lavaproof.test(ragdoll);
+	}
+
+	/** The corpses lava does not take (Ragdoll Stuff's with a player's items); set by the mod that makes them. */
+	public static java.util.function.Predicate<ServerRagdoll> lavaproof = ragdoll -> false;
+
+	/**
 	 * Water and lava hold a body up and slow it: a living ragdoll lighter in water than in lava, a corpse as Ragdoll
 	 * Deaths' bodies are (Water Behavior, Sink in Lava; see Corpses).
 	 */
 	private static void fluids(ServerLevel level, ServerRagdoll ragdoll) {
 		BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
-		boolean wet = false, inLava = false;
+		boolean asleep = ragdoll.island.asleep;
+		boolean[] inLava = new boolean[ragdoll.bodies.length];
+		int[] groups = ragdoll.island.groups();
 		com.frostfleee.lib.core.RagdollConfig deaths = ragdoll.living ? null : com.frostfleee.lib.core.DeathSettings.get();
 		for (int i = 0; i < ragdoll.bodies.length; i++) {
 			Body b = ragdoll.bodies[i];
+			if (b.gone) {
+				continue;
+			}
 			FluidState fluid = level.getFluidState(at.set(b.x, b.y, b.z));
 			if (fluid.isEmpty()) {
 				b.lift = b.fluidDrag = b.fluidSpinDrag = 0.0;
 				b.flowX = b.flowY = b.flowZ = 0.0;
 				continue;
 			}
-			wet = true;
+			if (asleep) {
+				// What lies in a fluid is kept awake: that piece, or the whole body.
+				ragdoll.island.wake(i);
+			}
 			boolean water = fluid.is(FluidTags.WATER);
-			inLava |= !water;
+			inLava[groups[i]] |= !water;
 			double top = at.getY() + fluid.getHeight(level, at);
 			double under = Math.max(0.0, Math.min(1.0, (top - (b.y - b.halfHeight())) / (2.0 * b.halfHeight())));
 			if (deaths != null) {
-				Corpses.fluid(b, ragdoll.roles[i], i == 0, !water, under, ragdoll.lavaTicks, deaths);
+				Corpses.fluid(b, ragdoll.roles[i], i == 0, !water, under, ragdoll.lavaTicks[i], deaths);
 			} else {
 				b.lift = (water ? 34.0 : 26.0) * under;
 				b.fluidDrag = (water ? 2.5 : 6.0) * under;
@@ -425,9 +577,8 @@ public final class ServerRagdolls {
 				b.flowY = state.getValue(net.minecraft.world.level.block.BubbleColumnBlock.DRAG_DOWN) ? MAGMA_PULL : SOUL_SAND_LIFT;
 			}
 		}
-		ragdoll.lavaTicks = inLava ? ragdoll.lavaTicks + 1 : 0;
-		if (wet && ragdoll.island.asleep) {
-			ragdoll.island.wake();
+		for (int i = 0; i < ragdoll.bodies.length; i++) {
+			ragdoll.lavaTicks[i] = inLava[groups[i]] ? ragdoll.lavaTicks[i] + 1 : 0;
 		}
 	}
 
@@ -459,47 +610,66 @@ public final class ServerRagdolls {
 		if (!ragdoll.living && !com.frostfleee.lib.core.DeathSettings.get().pushBodies) {
 			return;
 		}
-		Body t = ragdoll.bodies[0];
-		AABB around = new AABB(t.x - 2.0, t.y - 2.0, t.z - 2.0, t.x + 2.0, t.y + 2.0, t.z + 2.0);
-		for (Entity walker : level.getEntities(ragdoll.entity, around, e -> e instanceof LivingEntity living && living.isAlive() && !living.isSpectator())) {
-			if (of(walker) != null || walker == ragdoll.holder) {
-				// A limp body pushes nothing, and whoever carries a body does not push it away.
+		int[] groups = ragdoll.island.groups();
+		for (int piece = 0; piece < groups.length; piece++) {
+			if (groups[piece] != piece || ragdoll.bodies[piece].gone) {
 				continue;
 			}
-			Vec3 moved = walker.position().subtract(walker.xo, walker.yo, walker.zo);
-			double speed = Math.sqrt(moved.x * moved.x + moved.z * moved.z);
-			if (speed > 1.0) {
-				// Over a block in one tick is a teleport, not a walk: it pushes nothing.
-				continue;
-			}
-			AABB box = walker.getBoundingBox().inflate(0.1);
-			for (Body b : ragdoll.bodies) {
-				if (!box.contains(b.x, b.y, b.z) && !box.intersects(b.x - b.hx, b.y - b.hy, b.z - b.hz, b.x + b.hx, b.y + b.hy, b.z + b.hz)) {
+			// Round the part the piece goes by: the torso, or, for a part that came off, that part.
+			Body t = ragdoll.bodies[piece];
+			double reach = piece == 0 ? 2.0 : 1.5;
+			AABB around = new AABB(t.x - reach, t.y - reach, t.z - reach, t.x + reach, t.y + reach, t.z + reach);
+			net.minecraft.world.entity.player.Player holder = ragdoll.holderOf(piece);
+			for (Entity walker : level.getEntities(ragdoll.entity, around, e -> e instanceof LivingEntity living && living.isAlive() && !living.isSpectator())) {
+				if (of(walker) != null || walker == holder || walker.getId() == ragdoll.entityId) {
+					// (The last: an entity that stands for this body, such as a corpse's mannequin, moved with it.)
+					// A limp body pushes nothing, and whoever carries a body does not push it away.
 					continue;
 				}
-				double dx = b.x - walker.getX(), dz = b.z - walker.getZ();
-				double d = Math.max(0.05, Math.sqrt(dx * dx + dz * dz));
-				double push = 1.5 + speed * 20.0;
-				b.vx += dx / d * push * 0.3 + moved.x * 20.0 * 0.5;
-				b.vz += dz / d * push * 0.3 + moved.z * 20.0 * 0.5;
-				ragdoll.island.wake();
+				pushedBy(ragdoll, piece, groups, walker);
 			}
 		}
 	}
 
+	/** One living thing walks into one piece of the body. */
+	private static void pushedBy(ServerRagdoll ragdoll, int piece, int[] groups, Entity walker) {
+		Vec3 moved = walker.position().subtract(walker.xo, walker.yo, walker.zo);
+		double speed = Math.sqrt(moved.x * moved.x + moved.z * moved.z);
+		if (speed > 1.0) {
+			// Over a block in one tick is a teleport, not a walk: it pushes nothing.
+			return;
+		}
+		AABB box = walker.getBoundingBox().inflate(0.1);
+		for (int i = piece; i < groups.length; i++) {
+			Body b = ragdoll.bodies[i];
+			if (groups[i] != piece
+					|| !box.contains(b.x, b.y, b.z) && !box.intersects(b.x - b.hx, b.y - b.hy, b.z - b.hz, b.x + b.hx, b.y + b.hy, b.z + b.hz)) {
+				continue;
+			}
+			double dx = b.x - walker.getX(), dz = b.z - walker.getZ();
+			double d = Math.max(0.05, Math.sqrt(dx * dx + dz * dz));
+			double push = 1.5 + speed * 20.0;
+			b.vx += dx / d * push * 0.3 + moved.x * 20.0 * 0.5;
+			b.vz += dz / d * push * 0.3 + moved.z * 20.0 * 0.5;
+			ragdoll.island.wake(i);
+		}
+	}
+
 	/** A held part is pulled towards a point in front of the holder's eyes, like a spring. */
-	private static void carry(ServerRagdoll ragdoll) {
-		var player = ragdoll.holder;
+	private static void carry(ServerRagdoll ragdoll, ServerRagdoll.Grip grip) {
+		var player = grip.player;
 		// Dropped when the holder walked away from it: further than their reach and a little more (never less than 8 blocks).
+		// Measured to the piece held (its torso, for a whole body): the rest of a body that came apart can lie anywhere.
 		double away = Math.max(8.0, reach(player) + 3.0);
-		if (player.isRemoved() || !player.isAlive() || player.level() != ragdoll.entity.level() || player.distanceToSqr(ragdoll.torso()) > away * away) {
-			drop(ragdoll);
+		Body held = ragdoll.bodies[ragdoll.island.groups()[grip.body]];
+		if (player.isRemoved() || !player.isAlive() || player.level() != ragdoll.entity.level() || player.distanceToSqr(held.x, held.y, held.z) > away * away) {
+			drop(ragdoll, player);
 			return;
 		}
 		Vec3 eye = player.getEyePosition();
-		Vec3 target = eye.add(player.getLookAngle().scale(ragdoll.holdDistance));
-		com.frostfleee.lib.physics.Hold.pull(ragdoll.bodies, ragdoll.heldBody, target.x, target.y, target.z, -Math.toRadians(player.getYRot()));
-		ragdoll.island.wake();
+		Vec3 target = eye.add(player.getLookAngle().scale(grip.distance));
+		com.frostfleee.lib.physics.Hold.pull(ragdoll.bodies, grip.body, target.x, target.y, target.z, -Math.toRadians(player.getYRot()));
+		ragdoll.island.wake(grip.body);
 	}
 
 	/** Forgets every body in a level that is going away (or all of them when the server stops). */

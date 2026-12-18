@@ -68,6 +68,13 @@ public final class Corpses {
 		String what = com.frostfleee.lib.client.DeathBlow.apply(ragdoll.entity, ragdoll.bodies, ragdoll.joints, ragdoll.roles, config);
 		// Skeletons come apart, a snow golem loses its head, a blaze its rods: as Ragdoll Deaths' own bodies do.
 		ragdoll.special = CorpseSpecials.create(ragdoll, com.frostfleee.lib.client.DeathBlow.lastStrength);
+		// Dismemberment, by Ragdoll Deaths' setting on this server: the head, arms and legs come off, as on its own bodies.
+		if (config.dismemberment && ragdoll.special == null) {
+			ragdoll.cuts = com.frostfleee.lib.world.Dismemberment.cut(ragdoll.island, ragdoll.bodies, ragdoll.roles, ragdoll.entity.getUUID().getMostSignificantBits());
+			if (ragdoll.cuts.length > 0) {
+				what += "; " + ragdoll.cuts.length + " parts off";
+			}
+		}
 		ragdoll.island.wake();
 		return what;
 	}
@@ -77,7 +84,8 @@ public final class Corpses {
 	 * are back; with Sink in Lava, once it has gone under.
 	 */
 	public static boolean expired(ServerRagdoll ragdoll, RagdollConfig config) {
-		if (DeathFluids.goneInLava(ragdoll.lavaTicks, config)) {
+		// A corpse in pieces loses them one by one in lava (see ServerRagdolls.vanishPieces).
+		if (!ragdoll.island.apart() && DeathFluids.goneInLava(ragdoll.lavaTicks[0], config)) {
 			return true;
 		}
 		if (config.playerBodyUntilRespawn && ragdoll.entity instanceof Player dead) {

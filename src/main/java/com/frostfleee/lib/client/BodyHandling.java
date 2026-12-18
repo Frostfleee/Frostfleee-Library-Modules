@@ -22,13 +22,19 @@ import net.minecraft.world.phys.Vec3;
  * <p>Two kinds of body can be handled. A body this client runs (a death body of Ragdoll Deaths) is held and pushed here,
  * and only this player sees it move; it needs the death ragdolls on and their Body Interactions setting. A body the
  * server runs (Ragdoll Stuff) is held and pushed by the server, which every player sees: the mod that talks to the
- * server sets {@link #server}, and the server decides whether it allows it. One player holds such a body at a time.
+ * server sets {@link #server}, and the server decides whether it allows it. One player holds such a body at a time;
+ * of one that came apart, each piece.
  */
 public final class BodyHandling {
 	/** Sends a message to the server, for the bodies it runs; set by the mod whose server runs bodies, else null. */
 	public static Consumer<byte[]> server;
 	/** Whether the guide is shown for the bodies the server runs; set by the mod whose server runs bodies (its own setting). */
 	public static java.util.function.BooleanSupplier serverGuide = () -> true;
+	/**
+	 * A control listed first in the guide while looking at a body the server runs, not holding one: given the body's id,
+	 * {key, action}, or null for none. Set by the mod whose server runs bodies (Ragdoll Stuff's Loot on a player's corpse).
+	 */
+	public static java.util.function.IntFunction<Component[]> serverExtra = id -> null;
 
 	/** How far the body held stays in front of the eyes, at least, in blocks; at most it is the player's reach. */
 	static final double HOLD_MIN = 1.0;
@@ -46,6 +52,12 @@ public final class BodyHandling {
 	/** The body held: its entity id, or -1. A body this client runs is held here, by this part, at this distance. */
 	private static int heldId = -1;
 	private static boolean heldRemote;
+	/**
+	 * Whether this player may hold the body the server runs with this id: the mod that runs it may forbid some (Ragdoll
+	 * Stuff: other players' corpses, with Carry Others' Corpses off). A body that may not be held shows no Hold control,
+	 * and pressing the attack button on it does nothing.
+	 */
+	public static java.util.function.IntPredicate serverHoldable = id -> true;
 	private static PhysicsRagdoll heldLocal;
 	private static int heldPart;
 	private static double holdDistance;
@@ -93,7 +105,12 @@ public final class BodyHandling {
 		} else if (!limp && !player.isSpectator() && player.isAlive() && Compat.screen() == null) {
 			aim(minecraft, player);
 		}
-		BodyOutline.set(targetId, targetTaken ? RED : WHITE);
+		// Only the part aimed at (or held) and what is still joined to it: a part that came off is a thing of its own.
+		if (heldId >= 0) {
+			BodyOutline.set(heldId, heldPart, heldRemote, WHITE);
+		} else {
+			BodyOutline.set(targetId, targetPart, targetRemote, targetTaken ? RED : WHITE);
+		}
 	}
 
 	private static boolean stillHeld(Minecraft minecraft, LocalPlayer player) {
@@ -102,7 +119,8 @@ public final class BodyHandling {
 		}
 		if (heldRemote) {
 			RemoteRagdolls.Remote held = RemoteRagdolls.of(heldId);
-			return held != null && !held.ended() && (held.holder() < 0 || held.holder() == player.getId());
+			return held != null && !held.ended() && (held.holderOf(heldPart) < 0 || held.holderOf(heldPart) == player.getId())
+					&& !held.partGone(heldPart);
 		}
 		PhysicsRagdoll ragdoll = heldLocal;
 		if (ragdoll == null || !localAllowed() || ragdoll.failed || ragdoll.island.failed || ragdoll.remote != null
@@ -110,6 +128,9 @@ public final class BodyHandling {
 			return false;
 		}
 		Body part = ragdoll.bodies[heldPart];
+		if (part.gone) {
+			return false;
+		}
 		double drop = Math.max(8.0, reach(player) + DROP_SLACK);
 		return player.getEyePosition().distanceToSqr(part.x, part.y, part.z) < drop * drop;
 	}
@@ -132,7 +153,7 @@ public final class BodyHandling {
 		if (crosshair != null && crosshair.getType() == HitResult.Type.ENTITY
 				&& crosshair instanceof net.minecraft.world.phys.EntityHitResult entityHit
 				&& entityHit.getEntity() instanceof net.minecraft.world.entity.LivingEntity living && living.isAlive()
-				&& !RemoteRagdolls.isLimp(living.getId())) {
+				&& !RemoteRagdolls.isLimp(living.getId()) && !RemoteRagdolls.isBodyEntity(living.getId())) {
 			limit = Math.min(limit, eye.distanceTo(crosshair.getLocation()));
 		}
 		if (limit <= 0.0) {
@@ -149,7 +170,7 @@ public final class BodyHandling {
 				targetPart = picked[1];
 				targetRemote = true;
 				RemoteRagdolls.Remote remote = RemoteRagdolls.of(targetId);
-				targetTaken = remote != null && remote.holder() >= 0 && remote.holder() != player.getId();
+				targetTaken = remote != null && remote.holderOf(targetPart) >= 0 && remote.holderOf(targetPart) != player.getId();
 			}
 		}
 		if (localAllowed()) {
@@ -158,6 +179,9 @@ public final class BodyHandling {
 					continue;
 				}
 				for (int i = 0; i < ragdoll.bodies.length; i++) {
+					if (ragdoll.bodies[i].gone) {
+						continue;
+					}
 					double t = RemoteRagdolls.hit(ragdoll.bodies[i], eye.x, eye.y, eye.z, look.x, look.y, look.z);
 					if (t >= 0.0 && t < nearest) {
 						nearest = t;
@@ -184,6 +208,10 @@ public final class BodyHandling {
 			return false;
 		}
 		LocalPlayer player = Minecraft.getInstance().player;
+		if (targetRemote && !holdable(targetId)) {
+			// Not this player's to hold: the press does nothing (it neither holds the body nor hits what it stands for).
+			return true;
+		}
 		if (!targetTaken && heldId < 0 && targetPart >= 0 && player != null) {
 			// Held where it was caught, as far as the player's reach allows.
 			double distance = Math.max(HOLD_MIN, Math.min(targetDistance, reach(player)));
@@ -199,7 +227,7 @@ public final class BodyHandling {
 				heldLocal = targetLocal;
 				heldPart = targetPart;
 				holdDistance = distance;
-				heldLocal.island.wake();
+				heldLocal.island.wake(heldPart);
 				localHolds++;
 			}
 		}
@@ -298,20 +326,8 @@ public final class BodyHandling {
 	 * player looks, and the part pushed takes a hit on top, so the body turns and tumbles as it goes.
 	 */
 	static void push(PhysicsRagdoll ragdoll, int part, Vec3 look) {
-		double mass = 0.0;
-		for (Body b : ragdoll.bodies) {
-			mass += b.mass;
-		}
-		double[] shove = com.frostfleee.lib.physics.Shove.speed(look.x, look.y, look.z);
-		for (Body b : ragdoll.bodies) {
-			b.vx += shove[0];
-			b.vy += shove[1];
-			b.vz += shove[2];
-		}
-		Body pushed = ragdoll.bodies[part];
-		double hit = mass * com.frostfleee.lib.physics.Shove.HIT;
-		pushed.applyImpulse(look.x * hit, look.y * hit, look.z * hit, pushed.x, pushed.y, pushed.z);
-		ragdoll.island.wake();
+		com.frostfleee.lib.physics.Shove.give(ragdoll.bodies, part, look.x, look.y, look.z);
+		ragdoll.island.wake(part);
 		localPushes++;
 	}
 
@@ -329,7 +345,7 @@ public final class BodyHandling {
 		}
 		Vec3 target = player.getEyePosition().add(player.getLookAngle().scale(holdDistance));
 		com.frostfleee.lib.physics.Hold.pull(heldLocal.bodies, heldPart, target.x, target.y, target.z, -Math.toRadians(player.getYRot()));
-		heldLocal.island.wake();
+		heldLocal.island.wake(heldPart);
 	}
 
 	/** Whether the player holds the body of this entity, for the self-test. */
@@ -350,7 +366,7 @@ public final class BodyHandling {
 		if (heldRemote) {
 			send(RagdollMessages.drop());
 		} else if (heldLocal != null) {
-			com.frostfleee.lib.physics.Hold.release(heldLocal.bodies);
+			com.frostfleee.lib.physics.Hold.release(heldLocal.bodies, heldPart);
 		}
 		heldId = -1;
 		heldRemote = false;
@@ -361,7 +377,7 @@ public final class BodyHandling {
 	/** The player left the world or changed level: nothing is held or looked at. */
 	public static void reset() {
 		if (heldLocal != null) {
-			com.frostfleee.lib.physics.Hold.release(heldLocal.bodies);
+			com.frostfleee.lib.physics.Hold.release(heldLocal.bodies, heldPart);
 		}
 		heldId = targetId = targetPart = -1;
 		heldRemote = targetRemote = targetTaken = false;
@@ -383,14 +399,41 @@ public final class BodyHandling {
 			return List.of();
 		}
 		boolean holding = heldId >= 0;
-		List<Hint> hints = new java.util.ArrayList<>(4);
-		hints.add(new Hint(Component.translatable("frostfleeelib.hud.key.attack"), Component.translatable("frostfleeelib.hud.hold"), holding));
+		List<Hint> hints = new java.util.ArrayList<>(5);
+		if (!holding && targetRemote) {
+			Component[] extra = null;
+			try {
+				extra = serverExtra.apply(targetId);
+			} catch (RuntimeException e) {
+				// The mod's hook failed: no extra row.
+			}
+			if (extra != null && extra.length == 2) {
+				hints.add(new Hint(extra[0], extra[1], false));
+			}
+		}
+		if (holding || !targetRemote || holdable(targetId)) {
+			hints.add(new Hint(Component.translatable("frostfleeelib.hud.key.attack"), Component.translatable("frostfleeelib.hud.hold"), holding));
+		}
 		hints.add(new Hint(Component.translatable("frostfleeelib.hud.key.use"), Component.translatable("frostfleeelib.hud.push"), false));
 		if (holding) {
 			hints.add(new Hint(Component.translatable("frostfleeelib.hud.key.scroll_up"), Component.translatable("frostfleeelib.hud.closer"), false));
 			hints.add(new Hint(Component.translatable("frostfleeelib.hud.key.scroll_down"), Component.translatable("frostfleeelib.hud.further"), false));
 		}
 		return hints;
+	}
+
+	private static boolean holdable(int id) {
+		try {
+			return serverHoldable.test(id);
+		} catch (RuntimeException e) {
+			// The mod's hook failed: as if no rule held the player back.
+			return true;
+		}
+	}
+
+	/** The body the server runs that the player looks at now (its id), or -1: none, or one this client runs. */
+	public static int lookedAtServerBody() {
+		return targetRemote ? targetId : -1;
 	}
 
 	/** For the self-tests: how many controls the guide lists now (0 when it is hidden). */
@@ -400,7 +443,7 @@ public final class BodyHandling {
 
 	/**
 	 * Whether the guide is shown: for a living body the server runs, by that mod's setting; for a dead body, by Ragdoll
-	 * Deaths' setting when it is here (corpses follow only its settings, owner 2026-12-01), wherever the body runs.
+	 * Deaths' setting when it is here (corpses follow only its settings), wherever the body runs.
 	 */
 	private static boolean guideOn(boolean remote, int entityId) {
 		RemoteRagdolls.Remote body = remote ? RemoteRagdolls.of(entityId) : null;
@@ -424,6 +467,31 @@ public final class BodyHandling {
 	/** For the self-tests: the body looked at, its entity id or -1. */
 	public static int target() {
 		return targetId;
+	}
+
+	/** For the self-tests: forgets what was outlined so far. */
+	public static void clearOutlinedForTest() {
+		BodyOutline.outlinedPieces.clear();
+	}
+
+	/** For the self-tests: the server's index of the first part of each piece outlined since, or null when none was. */
+	public static int[] outlinedForTest(int entityId) {
+		for (PhysicsRagdoll ragdoll : PhysicsHost.INSTANCE.ragdolls()) {
+			if (ragdoll.entity.getId() == entityId && ragdoll.built() && !BodyOutline.outlinedPieces.isEmpty()) {
+				return BodyOutline.outlinedPieces.stream().mapToInt(ragdoll::serverIndexOf).toArray();
+			}
+		}
+		return null;
+	}
+
+	/** For the self-tests: how many puffs the pieces of this entity's body have left. */
+	public static int puffsForTest(int entityId) {
+		return PiecesTest.PUFFS.getOrDefault(entityId, 0);
+	}
+
+	/** For the self-tests: the part looked at or held (the server's index for a body it runs), or -1. */
+	public static int targetPart() {
+		return heldId >= 0 ? heldPart : targetPart;
 	}
 
 	private static void send(byte[] message) {

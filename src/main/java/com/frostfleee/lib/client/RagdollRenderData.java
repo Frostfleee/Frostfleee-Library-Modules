@@ -38,10 +38,30 @@ public final class RagdollRenderData {
 		PhysicsRagdoll ragdoll = physics(state);
 		int wounds = ((Holder) state).frostfleeelib$wounds();
 		if (ragdoll == null) {
-			return Wounds.texture(base, wounds, !arrowsOnDead(state));
+			// The blood is painted on the texture the mob shows: a resource pack's variant of it (ETF), not the game's.
+			return wounds <= 0 ? base : Wounds.texture(EtfCompat.variant(((Holder) state).frostfleeelib$woundedEntity(), base), wounds, !arrowsOnDead(state));
 		}
+		ragdoll.gameTexture = base;
+		base = EtfCompat.variant(ragdoll.entity, base);
 		ragdoll.baseTexture = base;
-		return ragdoll.scorch != null ? (T) ragdoll.scorch.id : Wounds.texture(base, wounds, false);
+		if (ragdoll.scorch != null) {
+			ragdoll.skinNext = true;
+			return (T) ragdoll.scorch.id;
+		}
+		return Wounds.texture(base, wounds, false);
+	}
+
+	/**
+	 * Notes the render type the mob was submitted with, for versions that draw in batches later: when it is the body's
+	 * own skin copy, the draw with that type is the one that uses the skin's bands (see SkinBands).
+	 */
+	public static <T> T skinType(EntityRenderState state, T renderType) {
+		PhysicsRagdoll ragdoll = physics(state);
+		if (ragdoll != null) {
+			ragdoll.skinType = ragdoll.skinNext ? renderType : null;
+			ragdoll.skinNext = false;
+		}
+		return renderType;
 	}
 
 	static void setPhysics(EntityRenderState state, PhysicsRagdoll ragdoll) {
@@ -77,6 +97,11 @@ public final class RagdollRenderData {
 		int frostfleeelib$wounds();
 
 		void frostfleeelib$setWounds(int wounds);
+
+		/** The mob this state was filled from while it shows wounds, for the texture its pack gives it (see EtfCompat); else null. */
+		net.minecraft.world.entity.LivingEntity frostfleeelib$woundedEntity();
+
+		void frostfleeelib$setWoundedEntity(net.minecraft.world.entity.LivingEntity entity);
 	}
 
 	static void setWounds(EntityRenderState state, int wounds) {
@@ -90,6 +115,7 @@ public final class RagdollRenderData {
 		((Holder) state).frostfleeelib$setLight(-1);
 		setArrows(state, 0, 0, false);
 		setWounds(state, 0);
+		((Holder) state).frostfleeelib$setWoundedEntity(null);
 	}
 
 	public static int arrows(EntityRenderState state) {
@@ -116,5 +142,16 @@ public final class RagdollRenderData {
 
 	static void setLight(EntityRenderState state, int light) {
 		((Holder) state).frostfleeelib$setLight(light);
+	}
+
+	/**
+	 * Before 1.21.2 (where each layer of a mob asks for the red tint itself): per mob kind, the most draws of one body
+	 * (its model and each layer) that had the tint taken off, for the self-test. Empty on later versions, where the
+	 * layers take it from the body's render state.
+	 */
+	public static final java.util.Map<String, Integer> TINT_CLEARED = new java.util.concurrent.ConcurrentHashMap<>();
+
+	public static void noteTintCleared(net.minecraft.world.entity.EntityType<?> type, int draws) {
+		TINT_CLEARED.merge(EntityFilter.idOf(type), draws, Math::max);
 	}
 }

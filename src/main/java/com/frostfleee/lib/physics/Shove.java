@@ -14,6 +14,28 @@ public final class Shove {
 	private Shove() {
 	}
 
+	/**
+	 * Shoves part {@code part} of a body the way of this look (a unit vector): the parts jointed to it are lifted and
+	 * sent that way, and the part takes a hit on top. A part that came off (a skeleton's bones, a cut limb) goes alone.
+	 */
+	public static void give(Body[] bodies, int part, double lookX, double lookY, double lookZ) {
+		boolean[] joined = Hold.joined(bodies, part);
+		double mass = 0.0;
+		double[] speed = speed(lookX, lookY, lookZ);
+		for (int i = 0; i < bodies.length; i++) {
+			if (joined[i]) {
+				Body b = bodies[i];
+				mass += b.mass;
+				b.vx += speed[0];
+				b.vy += speed[1];
+				b.vz += speed[2];
+			}
+		}
+		Body pushed = bodies[part];
+		double hit = mass * HIT;
+		pushed.applyImpulse(lookX * hit, lookY * hit, lookZ * hit, pushed.x, pushed.y, pushed.z);
+	}
+
 	/** The speed a shove the way of this look (a unit vector) gives every part: along the ground, and up, more when looking up. */
 	public static double[] speed(double lookX, double lookY, double lookZ) {
 		double flat = Math.hypot(lookX, lookZ);

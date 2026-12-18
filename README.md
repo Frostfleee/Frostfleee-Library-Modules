@@ -2,7 +2,7 @@
 
 Frostfleee's shared library for Minecraft mods: the ragdoll physics engine, and the ragdolls built on it. It does nothing on its own. **Ragdoll Deaths** and **Ragdoll Stuff** carry it inside their own jars, so players never install it by hand; Mod Menu lists it under the mod that brought it.
 
-Current version: **Frostfleee Library Modules v1.0.0**, for Minecraft 1.21 to 1.21.11 and 26.1 to 26.3 on Fabric, Quilt, NeoForge and Forge.
+Current version: **Frostfleee Library Modules v1.0.1**, for Minecraft 1.21 to 1.21.11 and 26.1 to 26.3 on Fabric, Quilt, NeoForge and Forge.
 
 ## What is in it
 

@@ -28,10 +28,6 @@
 			{
 				"id": "java",
 				"versions": ">=25"
-			},
-			{
-				"id": "fabric-api",
-				"versions": "*"
 			}
 		]
 	},

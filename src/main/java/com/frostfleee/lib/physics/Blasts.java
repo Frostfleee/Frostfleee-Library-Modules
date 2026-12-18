@@ -34,7 +34,7 @@ public final class Blasts {
 		for (Body b : island.bodies) {
 			double dx = b.x - x, dy = b.y - y, dz = b.z - z;
 			double d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-			if (d >= reach) {
+			if (b.gone || d >= reach) {
 				continue;
 			}
 			double falloff = 1.0 - d / reach;
@@ -57,10 +57,8 @@ public final class Blasts {
 			b.vx += dx * speed;
 			b.vy += dy * speed;
 			b.vz += dz * speed;
+			island.wake(b.index);
 			pushed = true;
-		}
-		if (pushed && island.asleep) {
-			island.wake();
 		}
 		return pushed;
 	}

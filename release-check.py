@@ -11,6 +11,7 @@ import json
 import re
 import sys
 import time
+import io
 import zipfile
 from pathlib import Path
 
@@ -26,7 +27,7 @@ SETTINGS = None
 # Whether every jar carries the library inside it.
 NESTS_LIBRARY = False
 LOADERS = {"fabric": "Fabric", "quilt": "Quilt", "neoforge": "NeoForge", "forge": "Forge"}
-BANDS = ["mc1_21_0", "mc1_21_2", "mc1_21_5", "mc1_21_9", "mc1_21_11", "mc26_1", "mc26_2"]
+BANDS = ["mc1_21_0", "mc1_21_2", "mc1_21_5", "mc1_21_9", "mc1_21_11", "mc26_1", "mc26_2", "mc26_4"]
 # 1.21 and 1.21.1 swap these entries of the mixin list while building (see the processResources filters).
 SWAPPED_ON_1_21_0 = {"EntityRendererMixin": ["ModelBakeMixin", "ModelRootMixin", "AgeableListModelAccessor", "CubeAccessor", "SlimeSquishMixin"],
                      "LivingEntityRendererAccessor": ["LivingEntityRendererFlipAccessor"], "EntityRenderStateMixin": []}
@@ -59,6 +60,9 @@ def build_groups():
         m = re.match(r"(?:legacy_)?fabric_like \$loader \$name (\S+) ", line)
         if m:
             groups |= {("fabric", m[1]), ("quilt", m[1])}
+        m = re.match(r"(?:legacy_)?fabric_like (fabric|quilt) \S+ (\S+) ", line)
+        if m:
+            groups.add((m[1], m[2]))
         m = re.match(r"(?:legacy_)?(neoforge|forge) (\S+) ", line)
         if m:
             groups.add((m[1], m[2]))
@@ -182,6 +186,81 @@ def results(all_file, edge_file):
                 problem(f"{group[0]} {group[1]}: {result[:300]}")
 
 
+
+# The library holds the table of Fabric API builds the Fabric and Quilt jars carry modules from.
+LIBRARY_ROOT = ROOT if NAME == "Frostfleee Library Modules" else ROOT.parent / "Frostfleee Library Modules"
+
+
+def fabric_api_groups():
+    """The game versions of each jar group in nested-fabric-api.properties."""
+    groups = []
+    for line in (LIBRARY_ROOT / "nested-fabric-api.properties").read_text(encoding="utf-8").splitlines():
+        if "=" in line and not line.startswith("#"):
+            groups.append({entry.strip().split("@")[0] for entry in line.split("=", 1)[1].split(",")})
+    return groups
+
+
+# The Fabric Loader version Quilt Loader passes itself off as (its quilt.mod.json "provides"), 0.30.2 and 0.31.0-beta.6.
+QUILT_FABRIC_LOADER = (0, 19, 5)
+
+
+def quilt_can_load(need):
+    """Whether a Fabric Loader requirement (like ">=0.19.3") is met by the version Quilt Loader provides."""
+    for part in (need if isinstance(need, list) else [need]):
+        for term in str(part).split():
+            if term.startswith(">="):
+                wanted = tuple(int(n) for n in term[2:].split("-")[0].split(".") if n.isdigit())
+                if wanted > QUILT_FABRIC_LOADER:
+                    return False
+    return True
+
+
+def check_fabric_api(jar_name, loader, jar, names):
+    """A Fabric or Quilt jar needs no Fabric API: it (or the library in it) carries the modules for each of its game
+    versions (see the library's nested-fabric-api.gradle), the resource loader among them, every one listed and there."""
+    meta_name = "fabric.mod.json" if loader == "fabric" else "quilt.mod.json"
+    own = json.loads(jar.read(meta_name))
+    depends = own.get("depends", {}) if loader == "fabric" else own["quilt_loader"].get("depends", [])
+    if "fabric-api" in [d.get("id") if isinstance(d, dict) else d for d in depends]:
+        problem(f"{jar_name} still asks for Fabric API")
+    inner, where = jar, jar_name
+    if NESTS_LIBRARY:
+        nested = "META-INF/jars/frostfleee-library-modules.jar"
+        if nested not in names:
+            return
+        inner, where = zipfile.ZipFile(io.BytesIO(jar.read(nested))), jar_name + " (its library)"
+    meta = json.loads(inner.read(meta_name))
+    listed = [j["file"] for j in meta.get("jars", [])] if loader == "fabric" else meta["quilt_loader"].get("jars", [])
+    inner_names = set(inner.namelist())
+    modules = {}
+    for entry in listed:
+        if not entry.startswith("META-INF/jars/fabric-"):
+            continue
+        if entry not in inner_names:
+            problem(f"{where} lists {entry}, which is not in it")
+            continue
+        with zipfile.ZipFile(io.BytesIO(inner.read(entry))) as module:
+            info = json.loads(module.read("fabric.mod.json"))
+        games = info.get("depends", {}).get("minecraft", [])
+        if loader == "quilt" and not quilt_can_load(info.get("depends", {}).get("fabricloader", "*")):
+            problem(f"{where}: {entry} needs Fabric Loader {info['depends']['fabricloader']}, more than Quilt Loader "
+                    f"passes itself off as ({'.'.join(map(str, QUILT_FABRIC_LOADER))}), so it does not load on Quilt")
+        modules.setdefault(info["id"], set()).update([games] if isinstance(games, str) else games)
+    if not modules:
+        problem(f"{where} carries no Fabric API modules")
+        return
+    if not {"fabric-resource-loader-v0", "fabric-resource-loader-v1"} & modules.keys():
+        problem(f"{where} lacks Fabric API's resource loader (no textures or translations of its own without it)")
+    covered = set().union(*modules.values())
+    if covered not in fabric_api_groups():
+        problem(f"{where}: its Fabric API modules are for {sorted(covered)}, not a group of nested-fabric-api.properties")
+    # What every game version needs (a module another one needs only on some versions, like 26.3's screen API, may vary).
+    loaders = [m for m in ("fabric-resource-loader-v0", "fabric-resource-loader-v1") if m in modules]
+    for module in ["fabric-api-base", "fabric-lifecycle-events-v1"] + loaders[:1]:
+        if modules.get(module, set()) != covered:
+            problem(f"{where}: {module} is carried for {sorted(modules.get(module, set()))} of {sorted(covered)}")
+
+
 def jars(folder, started):
     v = version()
     folder = Path(folder)
@@ -195,6 +274,8 @@ def jars(folder, started):
             problem(f"not rebuilt by this check: {path.name}")
         with zipfile.ZipFile(path) as jar:
             names = set(jar.namelist())
+            if loader in ("fabric", "quilt"):
+                check_fabric_api(path.name, loader, jar, names)
             band = "mc1_21_0" if label.startswith("1.21-") else "other"
             for mixin in mixins_for(band):
                 if f"{PACKAGE}/mixin/{mixin}.class" not in names:

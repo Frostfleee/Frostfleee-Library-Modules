@@ -1,0 +1,171 @@
+// The Fabric API modules inside the Fabric and Quilt jars, so players need no Fabric API (or Quilted Fabric API) of
+// their own. Applied by build.gradle and legacy/build.gradle, which set ext.nestedTable (nested-fabric-api.properties)
+// and ext.nestedCompat (the jar group's src/<compat> folder) first.
+//
+// One jar serves every game version of its group, but a module built for one game version can break on another (the
+// 1.21.2 resource loader does on 1.21.4). So the jar carries, for each game version of the group, the modules of the
+// newest Fabric API build for that version, each marked as needing that game version: the loader takes the copy made
+// for the running game, or the player's own Fabric API when it is newer. The same module in several builds is carried
+// once, marked with all of their game versions.
+//
+// The modules are the ones the library and Ragdoll Stuff use (Ragdoll Deaths and Ragdoll Stuff carry the library),
+// with what they need in turn. The resource loader makes the game load the mods' own textures and translations; the
+// transitive access wideners open the game's classes the code was compiled against.
+
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+def nestedTableProperties = new Properties()
+nestedTable.withInputStream { nestedTableProperties.load(it) }
+def groupBuilds = nestedTableProperties.getProperty(nestedCompat)
+if (groupBuilds == null) {
+	throw new GradleException("nested-fabric-api.properties has no line for $nestedCompat")
+}
+
+/** The modules wanted from one Fabric API build: each the first of its alternatives that the build has. */
+def wantedModules = { String apiVersion ->
+	def choices = [
+		['fabric-api-base'],
+		['fabric-lifecycle-events-v1'],
+		// v0 loads the mods' own resources up to 1.21.10 (v1 1.0.x there does not yet); later v0 brings v1 with it.
+		['fabric-resource-loader-v0', 'fabric-resource-loader-v1'],
+		['fabric-networking-api-v1'],
+		['fabric-entity-events-v1'],
+		['fabric-key-mapping-api-v1', 'fabric-key-binding-api-v1'],
+		['fabric-transitive-access-wideners-v1'],
+		// Ragdoll Stuff registers an entity (its player corpse): the game locks its registries before mods load, and this
+		// module keeps them open for them.
+		['fabric-registry-sync-v0'],
+	]
+	if (nestedCompat.startsWith('mc26')) {
+		choices << ['fabric-rendering-v1']
+	}
+	def picked = []
+	choices.each { alternatives ->
+		def found = alternatives.find {
+			try {
+				fabricApi.module(it, apiVersion)
+				return true
+			} catch (Exception ignored) {
+				return false
+			}
+		}
+		if (found != null) {
+			picked << found
+		}
+	}
+	picked
+}
+
+// game version -> its Fabric API build's modules (and what they depend on)
+def perGameVersion = [:]
+def modulesByGameVersion = [:]
+groupBuilds.split(',').each { entry ->
+	def (gameVersion, apiVersion) = entry.trim().split('@') as List
+	def name = 'nestedFabricApi_' + gameVersion.replace('.', '_')
+	def configuration = configurations.create(name) {
+		transitive = true
+		canBeConsumed = false
+	}
+	def notations = wantedModules(apiVersion).collect { fabricApi.module(it, apiVersion) }
+	notations.each { dependencies.add(name, it) }
+	perGameVersion[gameVersion] = configuration
+	modulesByGameVersion[gameVersion] = notations
+}
+
+/** The modules a player without Fabric API has on this game version: what a Quilt development run loads. */
+ext.nestedModulesFor = { String gameVersion ->
+	def notations = modulesByGameVersion[gameVersion]
+	if (notations == null) {
+		throw new GradleException("nested-fabric-api.properties has no $gameVersion for $nestedCompat")
+	}
+	notations
+}
+
+def nestedOut = layout.buildDirectory.dir('nested-fabric-api')
+def nestFabricApi = tasks.register('nestFabricApi') {
+	def gameVersions = perGameVersion.keySet() as List
+	def files = gameVersions.collect { perGameVersion[it] }
+	inputs.files(files)
+	inputs.property('gameVersions', gameVersions)
+	inputs.property('scriptRevision', 2)
+	outputs.dir(nestedOut)
+	def outDir = nestedOut.get().asFile
+	doLast {
+		outDir.deleteDir()
+		def jarsDir = new File(outDir, 'META-INF/jars')
+		jarsDir.mkdirs()
+		// (module id, module version) -> [jar, game versions]
+		def modules = new LinkedHashMap<String, Map>()
+		gameVersions.eachWithIndex { gameVersion, i ->
+			files[i].files.sort { it.name }.each { file ->
+				new ZipFile(file).withCloseable { zip ->
+					def entry = zip.getEntry('fabric.mod.json')
+					if (entry == null) {
+						return
+					}
+					def meta = new JsonSlurper().parse(zip.getInputStream(entry))
+					// Only Fabric API's own modules: not the loader or anything else their Maven files name.
+					if (!(meta.id instanceof String) || !meta.id.startsWith('fabric-') || meta.id == 'fabric-api') {
+						return
+					}
+					def key = meta.id + '@' + meta.version
+					modules.computeIfAbsent(key) { [jar: file, id: meta.id, version: meta.version, games: []] }.games << gameVersion
+				}
+			}
+		}
+		def listed = []
+		modules.values().each { module ->
+			def name = module.id + '-' + module.version.replaceAll('[^A-Za-z0-9.]', '_') + '.jar'
+			def target = new File(jarsDir, name)
+			new ZipFile(module.jar).withCloseable { zip ->
+				new ZipOutputStream(new FileOutputStream(target)).withCloseable { out ->
+					zip.entries().each { ZipEntry entry ->
+						if (entry.isDirectory()) {
+							return
+						}
+						def bytes = zip.getInputStream(entry).bytes
+						if (entry.name == 'fabric.mod.json') {
+							def meta = new JsonSlurper().parse(bytes)
+							if (!(meta.depends instanceof Map)) {
+								meta.depends = [:]
+							}
+							meta.depends.minecraft = module.games.size() == 1 ? module.games[0] : module.games
+							bytes = JsonOutput.prettyPrint(JsonOutput.toJson(meta)).getBytes('UTF-8')
+						}
+						def copy = new ZipEntry(entry.name)
+						copy.time = 315532800000L // 1980-01-01: the same bytes every build
+						out.putNextEntry(copy)
+						out.write(bytes)
+						out.closeEntry()
+					}
+				}
+			}
+			listed << 'META-INF/jars/' + name
+		}
+		new File(outDir, 'nested.json').text = JsonOutput.toJson(listed.sort())
+	}
+}
+
+// The jar carries the modules and its fabric.mod.json or quilt.mod.json lists them. (Only the built jar: a development
+// run loads the mod from its classes, where nothing is nested.)
+tasks.named('jar') {
+	dependsOn nestFabricApi
+	inputs.dir(nestedOut)
+	def listFile = nestedOut.get().file('nested.json').asFile
+	from(nestedOut) {
+		include 'META-INF/jars/**'
+	}
+	filesMatching('fabric.mod.json') {
+		filter { line ->
+			def list = new JsonSlurper().parse(listFile).collect { [file: it] }
+			line.replace('"depends": {', '"jars": ' + JsonOutput.toJson(list) + ',\n\t"depends": {')
+		}
+	}
+	filesMatching('quilt.mod.json') {
+		filter { line -> line.replace('"depends": [', '"jars": ' + listFile.text + ',\n\t\t"depends": [') }
+	}
+}

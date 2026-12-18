@@ -40,6 +40,13 @@ public final class Pistons {
 	private record Move(Level level, PistonMovingBlockEntity block, BlockPos pos, Direction way) {
 	}
 
+	/**
+	 * The moves under way that carried a part of each body. When one ends between two ticks, a part can be left inside
+	 * the block where the piston's head now is (in the gap behind its plate), held there: the body is then moved out in
+	 * front of it, as for a missed move (a gate game of 2026-11-30 pushed a body only 0.40 so).
+	 */
+	private static final java.util.Map<Island, java.util.List<Move>> CARRYING = new java.util.WeakHashMap<>();
+
 	/** The moves that started since the last tick, and those of them that were over before the physics saw them. */
 	private static final java.util.List<Move> STARTED = new java.util.ArrayList<>(), MISSED = new java.util.ArrayList<>();
 
@@ -73,37 +80,54 @@ public final class Pistons {
 	public static boolean push(Level level, Island island) {
 		Body[] bodies = island.bodies;
 		com.frostfleee.lib.physics.Drive.clear(bodies);
-		double minX = Double.MAX_VALUE, minY = Double.MAX_VALUE, minZ = Double.MAX_VALUE;
-		double maxX = -Double.MAX_VALUE, maxY = -Double.MAX_VALUE, maxZ = -Double.MAX_VALUE;
-		for (Body b : bodies) {
-			double r = radius(b);
-			minX = Math.min(minX, b.x - r);
-			minY = Math.min(minY, b.y - r);
-			minZ = Math.min(minZ, b.z - r);
-			maxX = Math.max(maxX, b.x + r);
-			maxY = Math.max(maxY, b.y + r);
-			maxZ = Math.max(maxZ, b.z + r);
-		}
+		Body[][] pieces = pieces(island);
+		java.util.List<double[]> spaces = spaces(bodies, pieces);
 		boolean pushed = false;
+		java.util.List<Move> carrying = CARRYING.get(island);
+		if (carrying != null) {
+			for (java.util.Iterator<Move> it = carrying.iterator(); it.hasNext();) {
+				Move move = it.next();
+				if (move.level != level || move.level.getBlockEntity(move.pos) != move.block || move.block.getProgress(1.0F) >= 1.0F) {
+					it.remove();
+					if (move.level == level) {
+						for (Body[] piece : pieces) {
+							moveOut(level, move.way, move.pos, piece);
+						}
+						pushed = true;
+					}
+				}
+			}
+			if (carrying.isEmpty()) {
+				CARRYING.remove(island);
+			}
+		}
 		BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
-		// A block that moves into the body's space is at most a block away from it now.
-		for (int x = (int) Math.floor(minX) - 1; x <= (int) Math.floor(maxX) + 1; x++) {
-			for (int y = (int) Math.floor(minY) - 1; y <= (int) Math.floor(maxY) + 1; y++) {
-				for (int z = (int) Math.floor(minZ) - 1; z <= (int) Math.floor(maxZ) + 1; z++) {
-					BlockEntity entity = level.getBlockEntity(at.set(x, y, z));
-					if (entity instanceof PistonMovingBlockEntity moving) {
-						pushed |= carry(moving, x, y, z, bodies);
+		java.util.Set<BlockEntity> seen = spaces.size() > 1 ? java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()) : null;
+		for (double[] s : spaces) {
+			// A block that moves into the body's space is at most a block away from it now.
+			for (int x = (int) Math.floor(s[0]) - 1; x <= (int) Math.floor(s[3]) + 1; x++) {
+				for (int y = (int) Math.floor(s[1]) - 1; y <= (int) Math.floor(s[4]) + 1; y++) {
+					for (int z = (int) Math.floor(s[2]) - 1; z <= (int) Math.floor(s[5]) + 1; z++) {
+						BlockEntity entity = level.getBlockEntity(at.set(x, y, z));
+						if (entity instanceof PistonMovingBlockEntity moving && (seen == null || seen.add(entity)) && carry(moving, x, y, z, bodies)) {
+							pushed = true;
+							java.util.List<Move> mine = CARRYING.computeIfAbsent(island, i -> new java.util.ArrayList<>());
+							if (mine.stream().noneMatch(m -> m.block == moving) && mine.size() < 64) {
+								mine.add(new Move(level, moving, moving.getBlockPos().immutable(), moving.getMovementDirection()));
+							}
+						}
 					}
 				}
 			}
 		}
 		for (Move move : MISSED) {
 			BlockPos p = move.pos;
-			if (move.level == level && p.getX() >= minX - 2 && p.getX() <= maxX + 1 && p.getY() >= minY - 2 && p.getY() <= maxY + 1
-					&& p.getZ() >= minZ - 2 && p.getZ() <= maxZ + 1) {
+			if (move.level == level && near(spaces, p)) {
 				// The block is already where it stops, perhaps with a part inside it, where it would only be held: the body
 				// is first moved out in front of it, as the piston would have, and then sent on.
-				moveOut(level, move.way, p, bodies);
+				for (Body[] piece : pieces) {
+					moveOut(level, move.way, p, piece);
+				}
 				pushed |= sweep(move.way, 0.0, p.getX(), p.getY(), p.getZ(), bodies);
 			}
 		}
@@ -113,7 +137,65 @@ public final class Pistons {
 		return pushed;
 	}
 
-	/** Moves the whole body the way the block went, until no part of it that the block reached is inside it; not into other blocks. */
+	/** The body's parts by piece: one for a whole body, one for each part that came off; those that vanished left out. */
+	private static Body[][] pieces(Island island) {
+		int[] group = island.groups();
+		java.util.List<Body[]> pieces = new java.util.ArrayList<>();
+		for (int i = 0; i < group.length; i++) {
+			if (group[i] != i || island.bodies[i].gone) {
+				continue;
+			}
+			java.util.List<Body> piece = new java.util.ArrayList<>();
+			for (int k = i; k < group.length; k++) {
+				if (group[k] == i) {
+					piece.add(island.bodies[k]);
+				}
+			}
+			pieces.add(piece.toArray(Body[]::new));
+		}
+		return pieces.toArray(Body[][]::new);
+	}
+
+	/** The space to look for moving blocks in: round the whole body, or round each piece when that is less to look at. */
+	private static java.util.List<double[]> spaces(Body[] bodies, Body[][] pieces) {
+		java.util.List<double[]> each = new java.util.ArrayList<>();
+		double apart = 0.0;
+		double[] all = {Double.MAX_VALUE, Double.MAX_VALUE, Double.MAX_VALUE, -Double.MAX_VALUE, -Double.MAX_VALUE, -Double.MAX_VALUE};
+		for (Body[] piece : pieces) {
+			double[] s = {Double.MAX_VALUE, Double.MAX_VALUE, Double.MAX_VALUE, -Double.MAX_VALUE, -Double.MAX_VALUE, -Double.MAX_VALUE};
+			for (Body b : piece) {
+				double r = radius(b);
+				s[0] = Math.min(s[0], b.x - r);
+				s[1] = Math.min(s[1], b.y - r);
+				s[2] = Math.min(s[2], b.z - r);
+				s[3] = Math.max(s[3], b.x + r);
+				s[4] = Math.max(s[4], b.y + r);
+				s[5] = Math.max(s[5], b.z + r);
+			}
+			for (int k = 0; k < 3; k++) {
+				all[k] = Math.min(all[k], s[k]);
+				all[k + 3] = Math.max(all[k + 3], s[k + 3]);
+			}
+			each.add(s);
+			apart += size(s);
+		}
+		return each.size() < 2 || size(all) <= apart ? (each.isEmpty() ? each : java.util.List.of(all)) : each;
+	}
+
+	private static double size(double[] s) {
+		return (s[3] - s[0] + 3.0) * (s[4] - s[1] + 3.0) * (s[5] - s[2] + 3.0);
+	}
+
+	private static boolean near(java.util.List<double[]> spaces, BlockPos p) {
+		for (double[] s : spaces) {
+			if (p.getX() >= s[0] - 2 && p.getX() <= s[3] + 1 && p.getY() >= s[1] - 2 && p.getY() <= s[4] + 1 && p.getZ() >= s[2] - 2 && p.getZ() <= s[5] + 1) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Moves one piece of the body (all of it, when no part came off) the way the block went, until no part of it that the block reached is inside it; not into other blocks. */
 	private static void moveOut(Level level, Direction way, BlockPos pos, Body[] bodies) {
 		double dx = way.getStepX(), dy = way.getStepY(), dz = way.getStepZ();
 		// Where the block's front face is along the way it went.
@@ -137,7 +219,7 @@ public final class Pistons {
 				Body b = bodies[k];
 				double x = b.x + dx * step, y = b.y + dy * step, z = b.z + dz * step;
 				if (blocked(level, x, y, z, pos) && !blocked(level, b.x, b.y, b.z, pos)) {
-					trace(String.format(java.util.Locale.ROOT, "missed %s %s: moved out %.2f of %.2f, stopped by part %d at %.2f %.2f %.2f", pos.toShortString(), way,
+					trace(String.format(java.util.Locale.ROOT, "ended %s %s: moved out %.2f of %.2f, stopped by part %d at %.2f %.2f %.2f", pos.toShortString(), way,
 							wanted - need, wanted, k, b.x, b.y, b.z));
 					return;
 				}
@@ -148,7 +230,7 @@ public final class Pistons {
 				b.z += dz * step;
 			}
 		}
-		trace(String.format(java.util.Locale.ROOT, "missed %s %s: moved out %.2f", pos.toShortString(), way, wanted));
+		trace(String.format(java.util.Locale.ROOT, "ended %s %s: moved out %.2f", pos.toShortString(), way, wanted));
 	}
 
 	/** Whether a small box round this point is in a block's shape, the block at {@code ignored} left out. */
@@ -196,6 +278,9 @@ public final class Pistons {
 		double fromZ = Math.min(z, z + dz * back), toZ = Math.max(z, z + dz * back) + 1.0;
 		boolean pushed = false;
 		for (Body b : bodies) {
+			if (b.gone) {
+				continue;
+			}
 			double r = radius(b);
 			double lowX = fromX - r + Math.min(0.0, dx * AHEAD), highX = toX + r + Math.max(0.0, dx * AHEAD);
 			double lowY = fromY - r + Math.min(0.0, dy * AHEAD), highY = toY + r + Math.max(0.0, dy * AHEAD);

@@ -21,6 +21,21 @@ public final class Body {
 	/** Air drag, per second. */
 	public double linearDrag;
 	public double angularDrag;
+	/**
+	 * A part that came off and then vanished on its own (it sank in lava, or fell out of the world) while the rest of the
+	 * body stays: it no longer moves, touches anything or is drawn. See {@link Island#vanish}.
+	 */
+	public boolean gone;
+	/**
+	 * The piece this part belongs to lies still on its own while another piece of the same body is still moving (see
+	 * {@link Island#rest}): it does not move until something touches it, pushes it or changes round it.
+	 */
+	boolean resting;
+	// The blocks in its bounds when it came to rest (see PhysicsWorld.solidRound), and the world stamp they were last seen at.
+	double restSolid = Double.NaN;
+	long restStamp;
+	/** The fastest it may spin, in radians a second, or 0 for no limit (see Dismemberment). */
+	public double maxSpin;
 	public double gravityScale = 1.0;
 	/** How many times heavier the solver treats the body as: more than 1 only while a player holds it (see Hold). */
 	public double heldWeight = 1.0;
@@ -32,7 +47,7 @@ public final class Body {
 	/** The same for this tick while a piston's block drives the body (see Drive). */
 	public double driveWeight = 1.0;
 	/**
-	 * Fluid acting on the body, set by the owner each tick: an upward push (blocks/s², buoyancy), how strongly the
+	 * Fluid acting on the body, set by whatever runs the body each tick: an upward push (blocks/s², buoyancy), how strongly the
 	 * fluid holds the body's motion and spin back (per second), and the velocity the fluid moves at (a current, a
 	 * bubble column), which the drag pulls the body towards.
 	 */
@@ -41,7 +56,7 @@ public final class Body {
 	/** The pose one full step ago, for drawing between steps. */
 	public double lastX, lastY, lastZ;
 	public double lastQx, lastQy, lastQz, lastQw = 1.0;
-	/** Whatever the owner wants to hang on the body (the model part, later). */
+	/** Whatever runs the body may hang anything on it here (the model part, later). */
 	public Object user;
 
 	// Inverse mass and inertia the solver uses: zero while the body is fixed or asleep.
@@ -152,7 +167,7 @@ public final class Body {
 		wy += tmp.y;
 		wz += tmp.z;
 		if (island != null) {
-			island.wake();
+			island.wake(index);
 		}
 	}
 
@@ -242,6 +257,16 @@ public final class Body {
 	/** The fastest any point of the box is moving. */
 	double speed() {
 		return Math.sqrt(vx * vx + vy * vy + vz * vz) + spinSpeed();
+	}
+
+	/** Whether something pushed or moved a resting part since the last step. */
+	boolean stirred() {
+		return vx != 0.0 || vy != 0.0 || vz != 0.0 || wx != 0.0 || wy != 0.0 || wz != 0.0 || x != lastX || y != lastY || z != lastZ;
+	}
+
+	/** Whether a fluid, or something as soft as one, acts on it. */
+	boolean inFluid() {
+		return lift != 0.0 || fluidDrag > 0.0 || flowX != 0.0 || flowY != 0.0 || flowZ != 0.0;
 	}
 
 	/** The fastest the box's corners move because of its spin alone. */

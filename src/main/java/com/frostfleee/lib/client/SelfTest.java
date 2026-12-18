@@ -40,7 +40,7 @@ public final class SelfTest {
 		}
 	}
 
-	private static final String[] MOBS = {"zombie", "skeleton", "creeper", "spider", "cow", "shulker", "slime{Size:1}", "villager", "enderman", "piglin", "horse", "wolf", "cat", "pillager", "vindicator"};
+	private static final String[] MOBS = {"zombie", "skeleton", "creeper", "spider", "cow", "shulker", "slime{Size:1}", "villager", "enderman", "piglin", "horse", "wolf", "cat", "pillager", "vindicator", "pig"};
 
 	private static int ticks;
 	/**
@@ -52,8 +52,18 @@ public final class SelfTest {
 	/** The client tick the settings screen was opened on, or -1. */
 	private static int screenOpenedAt = -1;
 	private static net.minecraft.client.gui.screens.Screen settingsShown;
-	private static int inWorld;
+	private static volatile int inWorld;
+	private static int fireWaits;
+	/** Ragdoll Deaths' selftest.sh sets this for a run on the second monitor (VULKAN or SECOND_MONITOR, see FLICKER_WATCH_STEP). */
+	private static final boolean FLICKER_WATCH = Boolean.getBoolean("frostfleeelib.flickerwatch");
+	private static final int FLICKER_WATCH_STEP = 860;
+	private static long flickerWatchUntil = -1;
+	private static boolean flickerWatched;
 	private static int startServerTick = -1;
+	/** Client ticks the steps waited for the client to hear of a change the server made (see tick). */
+	private static int clientWaits;
+	/** Client ticks the steps have waited for the server's queued work (see tick). */
+	private static int serverWaits;
 	private static int createScreenTicks;
 	private static boolean opened;
 	private static boolean created;
@@ -75,10 +85,22 @@ public final class SelfTest {
 	private static net.minecraft.world.entity.LivingEntity farZombie;
 	private static boolean farBodyDrawn;
 	private static boolean riderBody, mannequinBody, chestBurnt, netheriteKept, swordBurnt;
+	/**
+	 * 1.2.3, corpses' own fire (CorpseFire): a pig killed burning, whose flames outlast the game's own until water puts
+	 * them out; a cow lit by fire and a sheep by lava after they died. Their entity ids, then the result.
+	 */
+	private static int firePig = -1, fireCow = -1, fireSheep = -1;
+	/** The player died burning, and their body burns. */
+	private static boolean playerBurning;
+	private static boolean corpseFire;
+	private static String corpseFireReport = "never checked";
+	/** Where fire, lava and water were put on the bodies (block coordinates), to clear them again. */
+	private static final java.util.List<int[]> FIRE_SPOTS = new java.util.ArrayList<>();
 	// Push Dead Bodies: the player walks through the cow's body once it rests, and it must have moved.
 	private static PhysicsRagdoll pushed;
 	private static double pushFromX, pushFromZ, pushY, homeX, homeY, homeZ, restX, restZ;
 	private static boolean pushMoved;
+	private static final StringBuilder WALK_TRACE = new StringBuilder();
 	/** A zombie killed above the build limit: its body must fall, not be let go at once. */
 	private static boolean highBodyFell;
 	// Stuck arrows: drawn on dead mobs, not on living ones until that setting is on.
@@ -90,6 +112,12 @@ public final class SelfTest {
 	private static boolean kneesFine;
 	/** That zombie's body, until it is measured at rest. */
 	private static PhysicsRagdoll kneeBody;
+	/**
+	 * 1.2.3: the knee zombie's worst knee or elbow past its stop at any tick from its death until it rests, the landing
+	 * included (it was only checked at rest before: a landing folded a knee up to 28 degrees past for a moment).
+	 */
+	private static PhysicsRagdoll kneeWatched;
+	private static double kneeLandingWorst;
 	/** The dead player has knees and elbows and arrows in it: some arrows sit on the lower halves of its limbs. */
 	private static boolean playerArrowsBend, playerSleeveBends;
 	private static long playerHalfBefore;
@@ -98,6 +126,8 @@ public final class SelfTest {
 	private static boolean wingsOnGround, blastThrew, windThrew, pistonPushed, backAfterRespawn, goneAfterRespawn;
 	/** 1.2.2, holding and pushing a body: the body looked at, its outline drawn, held and carried, let go, shoved. */
 	private static PhysicsRagdoll handled;
+	/** Where its torso was when it was aimed at. */
+	private static double handSeenX, handSeenY, handSeenZ;
 	private static boolean handAimed, handOutlined, handHeld, handCarried, handDropped, handShoved, handHolding;
 	private static int outlinesBefore;
 	private static double handRestX, handRestZ, handCarry = Double.NaN, handShove;
@@ -106,7 +136,8 @@ public final class SelfTest {
 	 * moved by the scroll wheel (1 block to the reach, hotbar slot kept), pushed while held (let go, arm swung, the
 	 * server saw the swing), and the guide shown and hidden by its setting.
 	 */
-	private static boolean reachTest, reachAimed, reachHeld, thirdOutlined, scrolled, pushLetGo, armSwung, serverSwung, pushedOnward, guideToggles;
+	private static boolean reachTest, reachAimed, reachHeld, thirdOutlined, scrolled, pushLetGo, armSwung, pushedOnward, guideToggles;
+	private static volatile boolean serverSwung;
 	private static double reachX, reachY, reachZ, reachDistance, reachHoldDistance, reachUsed;
 	private static int outlinesThird, guideAimRows = -1, guideHeldRows = -1, guideOnRows = -1, guideOffRows = -1;
 	private static String scrollReport = "not run";
@@ -114,8 +145,18 @@ public final class SelfTest {
 	private static final java.util.Map<Integer, double[]> PARTS = new java.util.HashMap<>();
 	private static final java.util.Map<String, Double> FURTHEST = new java.util.HashMap<>();
 	private static final java.util.Map<Integer, double[]> PARTS_X = new java.util.HashMap<>();
+	/** 1.2.3, Dismemberment: a zombie's and a cow's bodies each lost their head and four limbs, and the cuts bled. */
+	private static boolean dismembered;
+	/** A point behind the camera is not put on the screen for the outline (it was mirrored into view: bones in the sky). */
+	private static boolean outlineBehind;
+	private static String dismemberReport = "no body checked";
+	/** 1.2.3: the cut cow's four legs each have their own skin, so blood on one leg is not on the others (see SkinBands). */
+	private static boolean ownSkins;
+	private static String ownSkinsReport = "no cow body with blood seen";
+	private static long bandsDrawnBefore;
+	private static long cutSpraysBefore;
 	private static boolean vehiclesGone, boatBody, cartBody, elytraFollows, skeletonLanded, skeletonLoosened, bloodParticles, bloodStains, bloodOnBodies, bloodOnLiving,
-			sulfurBlockFollows, screenOpens;
+			sulfurBlockFollows, screenOpens, translated;
 	/** Whether this game version has sulfur cubes (26.2 and later), and its boats' id (one per wood from 1.21.2). */
 	private static final boolean HAS_SULFUR_CUBES = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.keySet().stream()
 			.anyMatch(id -> id.getPath().equals("sulfur_cube"));
@@ -172,6 +213,79 @@ public final class SelfTest {
 		if (Compat.screen() instanceof net.minecraft.client.gui.screens.PauseScreen) {
 			Compat.setScreen(null);
 		}
+		// Held up in the air on the ticks no step runs too: the steps can wait a second for a busy server, and the player fell
+		// five blocks meanwhile, so the far hold took the body from there (Forge 1.21.5 gate of 2026-12-14).
+		if (reachTest && handled != null) {
+			minecraft.player.setPos(reachX, reachY, reachZ);
+			minecraft.player.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);
+		}
+		PiecesTest.keepInPlace(minecraft);
+		// A step's commands to the server must be done before the next step runs: the steps wait for them, at most five
+		// seconds each time, and the steps after keep their spacing.
+		if (now > inWorld && SERVER_PENDING.get() > 0 && serverWaits < 100) {
+			serverWaits++;
+			startServerTick = server.getTickCount() + 1 - inWorld;
+			now = inWorld;
+			if (serverWaits == 1 || serverWaits % 20 == 0) {
+				log("step " + inWorld + ": waiting for the server to run " + SERVER_PENDING.get() + " task(s)");
+			}
+		} else if (SERVER_PENDING.get() == 0) {
+			serverWaits = 0;
+		}
+		// The far hold (step 702 on) needs the reach of 12 that the server gave at 698 to have reached the client. A busy
+		// client can hear of it later than four ticks (once in 192 games, 2026-12-07): the steps wait for it, at most five
+		// seconds, and the steps after it keep their spacing.
+		if (inWorld == 701 && now > inWorld && clientWaits < 100 && BodyHandling.reach(minecraft.player) < 11.9) {
+			clientWaits++;
+			startServerTick = server.getTickCount() + 1 - inWorld;
+			now = inWorld;
+			if (clientWaits == 1) {
+				log("waiting for the client to hear of the reach of 12");
+			}
+		}
+		// The flicker watch (GitHub issue 7: bodies flickered with VulkanMod): after the result, with its own bodies lying in
+		// front of the camera (steps 795 on), the world is frozen and the camera held still for three seconds, while
+		// test-screen-capture.ps1 takes the screen to find a body drawn on some frames and not others. It comes after every
+		// check, so it cannot change one (at step 136 it once did: the bodies falling into lava then were thrown off).
+		if (FLICKER_WATCH && inWorld == FLICKER_WATCH_STEP && now > inWorld && !flickerWatched) {
+			if (flickerWatchUntil < 0) {
+				flickerWatchUntil = System.currentTimeMillis() + 3000;
+				run(server, "tick freeze");
+				log("flicker watch");
+			}
+			if (System.currentTimeMillis() >= flickerWatchUntil) {
+				run(server, "tick unfreeze");
+				flickerWatched = true;
+			}
+			startServerTick = server.getTickCount() + 1 - inWorld;
+			now = inWorld;
+		}
+		// The player dies burning just after step 318 (see case 316): the client must have seen the fire before the death,
+		// or the body has none to keep. A client behind the server heard of both at once (2026-12-12, NeoForge 26.2: the
+		// game mode change of step 314 arrived only at 318). The steps wait for it, at most five seconds, and keep their
+		// spacing after; a fire that never shows still fails the check.
+		if (inWorld == 317 && now > inWorld && fireWaits < 100 && !minecraft.player.isOnFire()) {
+			fireWaits++;
+			startServerTick = server.getTickCount() + 1 - inWorld;
+			now = inWorld;
+			if (fireWaits == 1) {
+				log("waiting for the client to see the player burning");
+			}
+		}
+		if (PIECES && inWorld >= 60) {
+			if (now > inWorld && PiecesTest.tick(minecraft, server)) {
+				log("PIECES RESULT " + (PiecesTest.passed() ? "PASS" : "FAIL"));
+				minecraft.stop();
+			}
+			startServerTick = server.getTickCount() + 1 - inWorld;
+			return;
+		}
+		// Bodies that came apart, handled piece by piece (PiecesTest): it takes as many ticks as it has pieces to hold, so the
+		// steps wait for it, between the last of the others and the result.
+		if (inWorld == 789 && now > inWorld && !PiecesTest.tick(minecraft, server)) {
+			startServerTick = server.getTickCount() + 1 - inWorld;
+			now = inWorld;
+		}
 		// One step a client tick at most: when the client falls behind, steps run together would kill the mobs before it
 		// has seen them.
 		if (inWorld < now) {
@@ -181,7 +295,7 @@ public final class SelfTest {
 	}
 
 	/** Changes a setting for this run, and keeps it changed if the settings are reloaded. */
-	private static void tune(java.util.function.Consumer<com.frostfleee.lib.core.RagdollConfig> change) {
+	static void tune(java.util.function.Consumer<com.frostfleee.lib.core.RagdollConfig> change) {
 		TUNING.add(change);
 		change.accept(ConfigStore.get());
 		tuned = ConfigStore.get();
@@ -189,6 +303,9 @@ public final class SelfTest {
 
 	/** RAGDOLL_CRUSH=1: instead of the self-test, many dead horses next to dead wolves, to see bodies pressed into others. */
 	private static final boolean CRUSH = System.getenv("RAGDOLL_CRUSH") != null;
+
+	/** RAGDOLL_PIECES=1: instead of the self-test, only its check of bodies that came apart (PiecesTest). */
+	private static final boolean PIECES = System.getenv("RAGDOLL_PIECES") != null;
 
 	private static void crushStep(Minecraft minecraft, MinecraftServer server, int inWorld) {
 		switch (inWorld) {
@@ -214,9 +331,9 @@ public final class SelfTest {
 				homeX = minecraft.player.getX();
 				homeY = minecraft.player.getY();
 				homeZ = minecraft.player.getZ();
-				minecraft.player.setPos(homeX + 6.0, homeY, homeZ + 12.0);
+				jump(minecraft, server, homeX + 6.0, homeY, homeZ + 12.0);
 			}
-			case 180, 240, 300, 360 -> minecraft.player.setPos(homeX, homeY, homeZ);
+			case 180, 240, 300, 360 -> jump(minecraft, server, homeX, homeY, homeZ);
 			case 500 -> {
 				log("CRUSH RESULT: " + PoseWatch.jumps + " jumps, " + PoseWatch.shakes + " shakes, " + PoseWatch.mismatches + " misplaced, fastest turn "
 						+ Math.round(PoseWatch.fastest) + " degrees a tick");
@@ -335,6 +452,10 @@ public final class SelfTest {
 			TerrainTest.step(minecraft, server, inWorld);
 			return;
 		}
+		if (FallTest.ENABLED) {
+			FallTest.step(minecraft, server, inWorld);
+			return;
+		}
 		if (tuned != null && ConfigStore.get() != tuned) {
 			log("settings reloaded from the file; this run's " + TUNING.size() + " changes put back");
 			for (java.util.function.Consumer<com.frostfleee.lib.core.RagdollConfig> change : TUNING) {
@@ -370,7 +491,7 @@ public final class SelfTest {
 		if (farMoved && !farGoneLogged && inWorld < 280 && !PhysicsHost.INSTANCE.ragdolls().contains(farBody)) {
 			farGoneLogged = true;
 			var torso = farBody.bodies[farBody.torso];
-			log("the carried body is gone at step " + inWorld + ": failed " + farBody.failed + ", let go for time " + farBody.retired + ", zombie removed "
+			log("the carried body is gone at step " + inWorld + ": failed " + farBody.failed + ", let go " + farBody.retired + ", zombie removed "
 					+ farZombie.isRemoved() + " (" + farZombie.getRemovalReason() + "), its chunk loaded "
 					+ minecraft.level.getChunkSource().hasChunk(net.minecraft.util.Mth.floor(torso.x) >> 4, net.minecraft.util.Mth.floor(torso.z) >> 4));
 		}
@@ -415,19 +536,100 @@ public final class SelfTest {
 			skeletonLoosened |= SpecialBodies.loosenedSkeletons > 0;
 			log("skeletons: broke on landing " + skeletonLanded + ", let go in the air 1.5 seconds after death " + skeletonLoosened);
 		}
+		if (inWorld > 288 && inWorld < 400 && (kneeBody != null || inWorld <= 312)) {
+			if (kneeWatched == null) {
+				for (PhysicsRagdoll ragdoll : PhysicsHost.INSTANCE.ragdolls()) {
+					// Not a zombie killed with Dismemberment on, on the same floor: its knees and elbows are on limbs that came
+					// off, and which zombie was taken depended on the order of the list (2026-12-07).
+					if (ragdoll.built() && !ragdoll.failed && ragdoll.partsOff == 0 && "minecraft:zombie".equals(EntityFilter.idOf(ragdoll.entity.getType()))
+							&& ragdoll.entity.getY() > 318.0) {
+						kneeWatched = ragdoll;
+					}
+				}
+			}
+			if (kneeWatched != null && !kneeWatched.failed) {
+				double[] outside = {0.0};
+				kneeWatched.hinges(outside);
+				if (outside[0] > 9.0 && outside[0] > kneeLandingWorst) {
+					// Rarely far past (13.7 once in about 200 games, 2026-12-07): what every part was doing then.
+					log(String.format(java.util.Locale.ROOT, "a knee or elbow %.1f degrees past its limit at step %d, %d physics ticks with the lightest solve so far",
+							outside[0], inWorld, PhysicsHost.strainedTicks));
+					kneeWatched.dumpOnce("knee or elbow far past its limit at step " + inWorld);
+				}
+				kneeLandingWorst = Math.max(kneeLandingWorst, outside[0]);
+			}
+		}
 		// The zombie with knees and elbows, once its body rests, or at step 400 (5.6 s after death, long past the landing;
-		// in about 1 game in 12 it still creeps then): all four, each near its limits.
+		// in about 1 game in 12 it still creeps then): all four, each near its limits. A zombie drawn from a resource pack's
+		// model (EMF) keeps its limbs straight, so it must have none: a limb split only partly would show here.
 		if (kneeBody != null && (kneeBody.island.asleep || inWorld >= 400)) {
 			double[] outside = {0.0};
 			int hinges = kneeBody.failed ? 0 : kneeBody.hinges(outside);
-			kneesFine = hinges == 4 && outside[0] < 8.0;
+			// While landing, a busy game (two substeps) may go a little further than at rest (KneeLandingTest).
+			kneesFine = kneeBody.packModel ? !kneeBody.failed && hinges == 0 : hinges == 4 && outside[0] < 8.0 && kneeLandingWorst < 12.0;
+			log(String.format(java.util.Locale.ROOT, "its knees and elbows from its death to now: at most %.1f degrees past a limit in the physics", kneeLandingWorst));
+			if (kneeBody.packModel) {
+				log("its body is a resource pack's model: its limbs stay straight, " + hinges + " knees and elbows");
+			}
 			log(String.format(java.util.Locale.ROOT, "its knees and elbows at rest (step %d, asleep %s): %d, at most %.1f degrees past a limit in the physics",
 					inWorld, kneeBody.island.asleep, hinges, outside[0]));
 			kneeBody = null;
 		}
+		if (inWorld > 313 && inWorld <= 319 && !(dismembered && ownSkins)) {
+			// The two bodies killed with Dismemberment on, on the floor above the build limit: each loses its head, arms
+			// and legs (a zombie's two arms and two legs, a cow's four legs), five parts, every one let go of its body.
+			int zombie = -1, cow = -1, hinges = 0;
+			boolean loose = true;
+			for (PhysicsRagdoll ragdoll : PhysicsHost.INSTANCE.ragdolls()) {
+				if (!ragdoll.built() || ragdoll.failed || ragdoll.partsOff == 0 || ragdoll.entity.getY() < 318.0) {
+					continue;
+				}
+				String id = EntityFilter.idOf(ragdoll.entity.getType());
+				if (id.equals("minecraft:zombie")) {
+					zombie = ragdoll.partsOff;
+				} else if (id.equals("minecraft:cow")) {
+					cow = ragdoll.partsOff;
+				}
+				// Knees and Elbows is on here: with Dismemberment it has no effect (a limb comes off as one piece).
+				for (com.frostfleee.lib.physics.Joint joint : ragdoll.island.joints) {
+					if (joint.type == com.frostfleee.lib.physics.Joint.Type.HINGE) {
+						hinges++;
+					}
+				}
+				for (com.frostfleee.lib.physics.Joint cut : ragdoll.cuts) {
+					loose &= cut.broken && ragdoll.roles != null && com.frostfleee.lib.world.Dismemberment.comesOff(ragdoll.roles[java.util.Arrays.asList(ragdoll.bodies).indexOf(cut.b)]);
+				}
+			}
+			for (PhysicsRagdoll ragdoll : PhysicsHost.INSTANCE.ragdolls()) {
+				if (!ownSkins && ragdoll.built() && !ragdoll.failed && ragdoll.bloodPainted() && ragdoll.entity.getY() >= 318.0
+						&& EntityFilter.idOf(ragdoll.entity.getType()).equals("minecraft:cow")) {
+					// A cow's legs share one patch of its texture: its skin is stacked once per leg, and the three
+					// stacked copies bleed differently from the first, and are drawn.
+					int[] bands = ragdoll.skinBandReport();
+					long drawnNow = SkinBands.drawn - bandsDrawnBefore;
+					ownSkins = bands[0] >= 4 && bands[1] == bands[0] - 1 && drawnNow > 0;
+					ownSkinsReport = "cow skin bands " + bands[0] + ", bands with their own blood " + bands[1] + ", drawn from bands " + drawnNow + " times";
+				}
+			}
+			long sprays = Blood.cutSprays - cutSpraysBefore;
+			dismembered = zombie == 5 && cow == 5 && loose && sprays >= 10 && hinges == 0 && ConfigStore.get().kneesAndElbows && outlineBehind;
+			dismemberReport = "zombie " + zombie + " parts off, cow " + cow + " parts off, all let go " + loose + ", cuts that bled " + sprays
+					+ ", knees and elbows with Knees and Elbows on " + hinges + "; outline leaves out what is behind the camera " + outlineBehind;
+		}
 		if (pushed != null && inWorld > 150 && inWorld <= 177) {
 			// 0.15 blocks a tick, a walk, from two blocks before the body's middle to two past it
 			minecraft.player.setPos(pushFromX + (inWorld - 150) * 0.15, pushY, pushFromZ);
+			// What the body saw of the walk, tick by tick (logged when it was not pushed).
+			var torso = pushed.bodies[pushed.torso];
+			double nearest = Double.MAX_VALUE;
+			for (var b : pushed.bodies) {
+				nearest = Math.min(nearest, Math.hypot(b.x - minecraft.player.getX(), b.z - minecraft.player.getZ()));
+			}
+			if (WALK_TRACE.length() < 6000) {
+				WALK_TRACE.append(String.format(java.util.Locale.ROOT, " | s%d c%d player %.2f %.2f %.2f step %.2f, walkers %d, nearest part %.2f, torso %.2f %.2f %.2f, asleep %b, remote %b, failed %b",
+						inWorld, ticks, minecraft.player.getX(), minecraft.player.getY(), minecraft.player.getZ(), minecraft.player.getX() - minecraft.player.xo,
+						pushed.walkers == null ? -1 : pushed.walkers.size(), nearest, torso.x, torso.y, torso.z, pushed.island.asleep, pushed.remote != null, pushed.failed));
+			}
 		}
 		// The boat, the minecart and the living mount go once their riders' bodies were seen. A client that lags hears of a
 		// vehicle's end together with its rider's death, and a rider whose vehicle is gone is no rider any more.
@@ -456,9 +658,6 @@ public final class SelfTest {
 			guideOffRows = BodyHandling.hints().size();
 			ConfigStore.get().bodyInteractionsGuide = true;
 		}
-		if (reachTest && inWorld >= 731 && inWorld <= 738 && !serverSwung) {
-			serverSwung = swingingOnServer(server, minecraft.player.getUUID());
-		}
 		if (handHolding) {
 			// The left mouse button stays down while the body is carried.
 			minecraft.options.keyAttack.setDown(true);
@@ -466,6 +665,23 @@ public final class SelfTest {
 				// Turning to the right, three degrees a tick: the body held swings round in front of the player.
 				minecraft.player.setYRot(minecraft.player.getYRot() + 3.0F);
 			}
+		}
+		if ((inWorld == 700 || inWorld == 703 || inWorld == 706 || inWorld == 711) && !FIRE_SPOTS.isEmpty()) {
+			// Where each body lies and what the client sees in the block put on it (a check that fails says why).
+			StringBuilder seen = new StringBuilder("corpse fire, step " + inWorld + ":");
+			for (int[] spot : FIRE_SPOTS) {
+				String where = "no body";
+				for (PhysicsRagdoll ragdoll : PhysicsHost.INSTANCE.ragdolls()) {
+					if (ragdoll.entity.getId() == spot[3] && ragdoll.built()) {
+						var torso = ragdoll.bodies[ragdoll.torso];
+						where = String.format(java.util.Locale.ROOT, "torso (%.2f %.2f %.2f)", torso.x, torso.y, torso.z);
+					}
+				}
+				seen.append(' ').append(spot[3] == firePig ? "pig" : spot[3] == fireCow ? "cow" : "sheep")
+						.append(" burning ").append(RagdollTracker.INSTANCE.burning(spot[3])).append(", ").append(where).append(", block ")
+						.append(minecraft.level.getBlockState(new net.minecraft.core.BlockPos(spot[0], spot[1], spot[2]))).append(';');
+			}
+			log(seen.toString());
 		}
 		switch (inWorld) {
 			case 1 -> {
@@ -490,7 +706,7 @@ public final class SelfTest {
 					String[] mob = MOBS[i].split("[{]", 2);
 					String nbt = mob.length > 1 ? "{NoAI:1b," + mob[1] : "{NoAI:1b}";
 					// The cow is walked through at step 150: it dies 2 ticks after the rest (step 102), so its body is the
-					// newest. Bodies let go for time go oldest first, and in one game of 2026-11-30 the cow, built first of the
+					// newest. Bodies were let go for time, oldest first, until 1.2.3, and in one game of 2026-11-30 the cow, built first of the
 					// kill, was let go before the walk.
 					if (mob[0].equals("cow")) {
 						nbt = "{NoAI:1b,Tags:[\"walk\"]}";
@@ -501,9 +717,11 @@ public final class SelfTest {
 					if (mob[0].equals("skeleton")) {
 						nbt = "{NoAI:1b,Tags:[\"land\"]}";
 					}
-					// two rows of eight, 2.5 blocks apart, all on the stage
-					run(server, String.format(java.util.Locale.ROOT, "execute at @p positioned ~ 201 ~ rotated ~ 0 run summon minecraft:%s ^%.1f ^ ^%d %s", mob[0],
-							(i % 8) * 2.5 - 8.75, i < 8 ? 7 : 11, nbt));
+					// two rows of eight, 2.5 blocks apart, all on the stage; the last one of the second row would stand by the lava
+					// pit, so the pig (GitHub issue 9) stands between the rows, at their left end, in the camera's view
+					boolean corner = i == 15;
+					run(server, String.format(java.util.Locale.ROOT, "execute at @p positioned ~ 201 ~ rotated ~ 0 run summon minecraft:%s ^%.2f ^ ^%.1f %s", mob[0],
+							corner ? -7.5 : (i % 8) * 2.5 - 8.75, corner ? 9.0 : i < 8 ? 7.0 : 11.0, nbt));
 				}
 				// A skeleton on a skeleton horse, a mannequin, and a lava pit in the stage's corner (stone under it) with an
 				// armored zombie in it that the lava cannot kill before the others die.
@@ -528,6 +746,10 @@ public final class SelfTest {
 							"execute at @p positioned ~ 201 ~ rotated ~ 0 run summon minecraft:minecart ^2 ^ ^4 {Tags:[\"vehicle\"],Passengers:[{id:\"minecraft:drowned\",NoAI:1b,Tags:[\"seated\"]}]}",
 							"execute at @p positioned ~ 201 ~ rotated ~ 0 run summon minecraft:husk ^-5 ^ ^5.5 {NoAI:1b,Tags:[\"winged\"]}",
 							"item replace entity @e[tag=winged] armor.chest with minecraft:elytra",
+							// The fall below it is cleared too: a world that put the player on a mountain at y 226 (the Ragdoll
+							// Deaths gate's Quilt 1.21.9 game of 2026-12-08) had rock up to the stage's height there, and the
+							// skeleton landed on it 11 ticks after death instead of falling on (31 blocks: a fall of 1.5 s is 15).
+							"execute at @p positioned ~ 170 ~ rotated ~ 0 run fill ^-4 ^ ^15 ^4 ^30 ^23 minecraft:air",
 							"execute at @p positioned ~ 204 ~ rotated ~ 0 run summon minecraft:skeleton ^ ^ ^18 {NoAI:1b}");
 					if (HAS_SULFUR_CUBES) {
 						run(server, "execute at @p positioned ~ 201 ~ rotated ~ 0 run summon minecraft:sulfur_cube ^5 ^ ^5.5 {NoAI:1b,Tags:[\"holding\"]}",
@@ -591,6 +813,53 @@ public final class SelfTest {
 			}
 			case 140 -> {
 				report(minecraft);
+				// Before 1.21.2 each layer asks for the red tint itself (LivingEntityRenderer's static (LivingEntity, float)
+				// overlay method): the villager's body, its clothes a layer, must have had it taken off more than once a
+				// draw (Ragdoll Deaths GitHub issue 10: it lay red in its clothes).
+				boolean layersAskForTint = java.util.Arrays.stream(net.minecraft.client.renderer.entity.LivingEntityRenderer.class.getDeclaredMethods())
+						.anyMatch(m -> java.lang.reflect.Modifier.isStatic(m.getModifiers()) && m.getReturnType() == int.class
+								&& java.util.Arrays.equals(m.getParameterTypes(), new Class<?>[] {net.minecraft.world.entity.LivingEntity.class, float.class}));
+				// Entity Texture Features (with AL's Zombies, which gives zombies OptiFine variants): a body is painted from
+				// the variant its mob showed, not from the game's texture (Ragdoll Deaths GitHub issue 11: a variant zombie's
+				// body turned back into the plain zombie). At least one body must show a variant, or this checks nothing.
+				if (EtfCompat.available()) {
+					java.util.List<String> variants = new java.util.ArrayList<>(), lost = new java.util.ArrayList<>();
+					for (PhysicsRagdoll ragdoll : PhysicsHost.INSTANCE.ragdolls()) {
+						Object shown = EtfCompat.variant(ragdoll.entity, ragdoll.gameTexture);
+						if (ragdoll.gameTexture != null && !ragdoll.gameTexture.equals(shown)) {
+							String id = EntityFilter.idOf(ragdoll.entity.getType()).replace("minecraft:", "");
+							(shown.equals(ragdoll.baseTexture) ? variants : lost).add(id + " " + shown);
+						}
+					}
+					log("texture variants (Entity Texture Features): bodies painted from their variant " + variants + ", drawn with the game's texture instead " + lost
+							+ ", variants given " + EtfCompat.swapped);
+					if (variants.isEmpty() || !lost.isEmpty()) {
+						problems.add("texture variants: " + variants.size() + " bodies kept theirs, " + lost.size() + " lost them " + lost);
+					}
+				}
+				log("flicker: bodies in plain view for " + PhysicsRagdoll.framesInView + " frames, not drawn in " + PhysicsRagdoll.framesMissed + " of them");
+				// A body in plain view must be drawn on its frames (GitHub issue 7: bodies flickered with VulkanMod). Measured on
+				// 2026-12-11: never one frame missed, in any run; more than one in a hundred is a problem.
+				if (PhysicsRagdoll.framesMissed * 100 > PhysicsRagdoll.framesInView) {
+					problems.add("bodies in plain view not drawn in " + PhysicsRagdoll.framesMissed + " of " + PhysicsRagdoll.framesInView + " frames");
+				}
+				// The game's own crash on a cleared attribute value (see EnvironmentAttributeSafeReadMixin): where the game has the
+				// class, its guard must have run (it crashed this test once on Fabric 26.1.2, 2026-12-11).
+				boolean attributeClass;
+				try {
+					Class.forName("net.minecraft.world.attribute.EnvironmentAttributeSystem$ValueSampler");
+					attributeClass = true;
+				} catch (ClassNotFoundException e) {
+					attributeClass = false;
+				}
+				log("environment attribute reads guarded: " + com.frostfleee.lib.core.GameFixes.safeAttributeReads + " (the game has the class: " + attributeClass + ")");
+				if (attributeClass && com.frostfleee.lib.core.GameFixes.safeAttributeReads == 0) {
+					problems.add("the guard on environment attribute reads did not run");
+				}
+				log("red tint taken off, most draws of one body by kind: " + RagdollRenderData.TINT_CLEARED + " (layers ask for it themselves: " + layersAskForTint + ")");
+				if (layersAskForTint && RagdollRenderData.TINT_CLEARED.getOrDefault("minecraft:villager", 0) < 2) {
+					problems.add("villager body's clothes keep the red tint (tint taken off " + RagdollRenderData.TINT_CLEARED.getOrDefault("minecraft:villager", 0) + " times a draw)");
+				}
 				for (PhysicsRagdoll ragdoll : PhysicsHost.INSTANCE.ragdolls()) {
 					String id = EntityFilter.idOf(ragdoll.entity.getType()).replace("minecraft:", "");
 					missing.remove(id.equals("slime") ? "slime{Size:1}" : id);
@@ -691,7 +960,7 @@ public final class SelfTest {
 					pushY = homeY;
 					log("walking through the cow's body, asleep " + pushed.island.asleep);
 				} else {
-					log("no cow's body to walk through at step 150 (" + PhysicsHost.retiredForTime + " bodies let go for time so far)");
+					log("no cow's body to walk through at step 150");
 				}
 			}
 			case 180 -> {
@@ -702,7 +971,10 @@ public final class SelfTest {
 					// nudged aside (0.28 to 0.72 across loaders), so the check is that it clearly moved.
 					pushMoved = moved > 0.15;
 					log(String.format(java.util.Locale.ROOT, "the cow's body moved %.2f blocks when walked through", moved));
-					minecraft.player.setPos(homeX, homeY, homeZ);
+					if (!pushMoved) {
+						log("the walk, tick by tick:" + WALK_TRACE);
+					}
+					jump(minecraft, server, homeX, homeY, homeZ);
 				}
 			}
 			// The settings screen opens (and is put away without saving, so this run's settings stay off the disk).
@@ -752,14 +1024,16 @@ public final class SelfTest {
 			case 309 -> com.frostfleee.lib.core.LimbBend.testDegrees = Double.NaN;
 			case 312 -> {
 				for (PhysicsRagdoll ragdoll : PhysicsHost.INSTANCE.ragdolls()) {
-					if (ragdoll.built() && !ragdoll.failed && "minecraft:zombie".equals(EntityFilter.idOf(ragdoll.entity.getType())) && ragdoll.entity.getY() > 318.0) {
+					// Not a zombie killed with Dismemberment on, on the same floor: its knees and elbows are on limbs that came
+					// off, and which zombie was taken depended on the order of the list (2026-12-07).
+					if (ragdoll.built() && !ragdoll.failed && ragdoll.partsOff == 0 && "minecraft:zombie".equals(EntityFilter.idOf(ragdoll.entity.getType()))
+							&& ragdoll.entity.getY() > 318.0) {
 						double y = ragdoll.bodies[ragdoll.torso].y;
 						highBodyFell = y < 321.0;
 						log(String.format(java.util.Locale.ROOT, "zombie killed at y %.1f: body torso at y %.1f 24 ticks later", ragdoll.entity.getY(), y));
 						double[] outside = {0.0};
 						int hinges = ragdoll.hinges(outside);
-						// Only logged: this is while it lands, and a landing folds a knee past its stop for a moment (up to about 28
-						// degrees, the same in 1.2.1). Fixing that is planned for 1.2.3; until then the check is made at rest.
+						// The landing is checked too, every tick until the body rests (kneeLandingWorst).
 						log(String.format(java.util.Locale.ROOT, "its knees and elbows while landing: %d, at most %.1f degrees past a limit in the physics, last one drawn at %.1f degrees",
 								hinges, outside[0], Math.toDegrees(ragdoll.lastBend)));
 						kneeBody = ragdoll;
@@ -769,6 +1043,29 @@ public final class SelfTest {
 					log("zombie killed above the build limit: no body that fell");
 				}
 			}
+			// 1.2.3, Dismemberment (for this run only, not saved): a zombie and a cow on the floor above the build limit.
+			case 310 -> {
+				tune(c -> c.dismemberment = true);
+				cutSpraysBefore = Blood.cutSprays;
+				bandsDrawnBefore = SkinBands.drawn;
+				run(server, "execute at @p run summon minecraft:zombie ~-2.5 319 ~7 {NoAI:1b,Tags:[\"cut\"]}",
+						"execute at @p run summon minecraft:cow ~2.5 319 ~7 {NoAI:1b,Tags:[\"cut\"]}");
+			}
+			case 313 -> {
+				run(server, "kill @e[tag=cut]");
+				net.minecraft.world.phys.Vec3 eye = Compat.cameraPosition(), look = minecraft.player.getViewVector(1.0F);
+				outlineBehind = !Compat.cameraDetached() && Compat.projectToScreen(eye.subtract(look.scale(4.0))) == null
+						&& Compat.projectToScreen(eye.subtract(look.scale(4.0)).add(0.0, -1.5, 0.0)) == null && Compat.projectToScreen(eye.add(look.scale(4.0))) != null;
+			}
+			case 319 -> {
+				tune(c -> c.dismemberment = false);
+				log("dismemberment: " + dismemberReport);
+				log("repeated limbs' own skins: " + ownSkinsReport);
+			}
+			// 1.2.3: the player dies burning (the game puts a dead player's fire out at once): their body keeps the flames.
+			case 314 -> run(server, "gamemode survival @a");
+			case 316 -> onServer(server, () -> server.getPlayerList().getPlayers().forEach(player -> player.setRemainingFireTicks(200)));
+			case 318 -> log("the player before dying: burning " + minecraft.player.isOnFire());
 			case 320 -> {
 				// For this run only (not saved): the player's own body is drawn, followed, and kept until the respawn.
 				// Set late, as the settings are read again when a world is joined.
@@ -778,7 +1075,7 @@ public final class SelfTest {
 				tune(c -> c.bodyLifetimeTicks = 100);
 				// Arrows in the player, whose body has knees and elbows: those in a shin or forearm must follow the bend.
 				playerHalfBefore = StuckArrows.lowerHalfPlacements;
-				server.execute(() -> server.getPlayerList().getPlayers().forEach(player -> player.setArrowCount(24)));
+				onServer(server, () -> server.getPlayerList().getPlayers().forEach(player -> player.setArrowCount(24)));
 				run(server, "gamemode survival @a", "kill @a");
 			}
 			case 380 -> {
@@ -786,13 +1083,16 @@ public final class SelfTest {
 				deadPlayer = minecraft.player;
 				log("player: " + RagdollTracker.INSTANCE.describe(minecraft.player) + ", camera " + minecraft.options.getCameraType());
 				playerBody = RagdollTracker.INSTANCE.bodyHead(minecraft.player, 0.0F) != null;
+				playerBurning = Boolean.TRUE.equals(RagdollTracker.INSTANCE.burning(minecraft.player.getId()));
+				log("the dead player's body burning: " + playerBurning + " (the player " + (minecraft.player.isOnFire() ? "burning" : "not burning") + ")");
 				playerArrowsBend = StuckArrows.lowerHalfPlacements > playerHalfBefore;
 				for (PhysicsRagdoll ragdoll : PhysicsHost.INSTANCE.ragdolls()) {
 					playerSleeveBends |= ragdoll.entity == minecraft.player && ragdoll.built() && ragdoll.sleeveBends();
 				}
 				log("the dead player's sleeve bends with its arm: " + playerSleeveBends);
 				log("pose watch so far: " + PoseWatch.mismatches + " parts drawn away from their bodies, " + PoseWatch.jumps + " jumps, " + PoseWatch.shakes + " shakes, fastest turn "
-						+ String.format(java.util.Locale.ROOT, "%.0f", PoseWatch.fastest) + " degrees a tick (" + PoseWatch.fastestPart + ")");
+						+ String.format(java.util.Locale.ROOT, "%.0f", PoseWatch.fastest) + " degrees a tick (" + PoseWatch.fastestPart + "); "
+						+ PhysicsHost.strainedTicks + " physics ticks with the lightest solve");
 				log("arrows placed on the lower half of the dead player's limbs: " + (StuckArrows.lowerHalfPlacements - playerHalfBefore));
 				tune(c -> c.kneesAndElbows = false);
 			}
@@ -837,7 +1137,60 @@ public final class SelfTest {
 					Thread.currentThread().interrupt();
 				}
 			}
+			// 1.2.3: three more mobs on this stage, clear of the zombies (a blast or a push must not reach them).
+			case 551 -> run(server, "execute at @p positioned ~ 231 ~ rotated 0 0 run summon minecraft:pig ^5 ^ ^7 {NoAI:1b,Tags:[\"corpsefire\",\"diesburning\"]}",
+					"execute at @p positioned ~ 231 ~ rotated 0 0 run summon minecraft:cow ^-11 ^ ^7 {NoAI:1b,Tags:[\"corpsefire\"]}",
+					"execute at @p positioned ~ 231 ~ rotated 0 0 run summon minecraft:sheep ^3 ^ ^4 {NoAI:1b,Tags:[\"corpsefire\"]}");
+			// The pig is set burning for 60 ticks: the game's own flames would be out by step 621.
+			case 556 -> run(server, "data merge entity @e[tag=diesburning,limit=1] {Fire:60s}");
+			case 558 -> {
+				for (net.minecraft.world.entity.Entity entity : minecraft.level.entitiesForRendering()) {
+					String id = EntityFilter.idOf(entity.getType());
+					if (entity.getY() > 229.0) {
+						firePig = id.equals("minecraft:pig") ? entity.getId() : firePig;
+						fireCow = id.equals("minecraft:cow") ? entity.getId() : fireCow;
+						fireSheep = id.equals("minecraft:sheep") ? entity.getId() : fireSheep;
+					}
+				}
+			}
 			case 560 -> run(server, "execute at @p run kill @e[type=minecraft:zombie,tag=!stall,distance=..20]");
+			case 561 -> run(server, "kill @e[tag=corpsefire]");
+			// Long after the pig's own fire time: its body still burns, the other two not yet. Then water on the pig's body,
+			// fire on the cow's and lava on the sheep's, each in the block its torso lies in, for 6 ticks.
+			case 699 -> {
+				corpseFireReport = "pig burning 78 ticks after its fire time " + RagdollTracker.INSTANCE.burning(firePig) + ", cow before the fire "
+						+ RagdollTracker.INSTANCE.burning(fireCow) + ", sheep before the lava " + RagdollTracker.INSTANCE.burning(fireSheep);
+				corpseFire = Boolean.TRUE.equals(RagdollTracker.INSTANCE.burning(firePig)) && Boolean.FALSE.equals(RagdollTracker.INSTANCE.burning(fireCow))
+						&& Boolean.FALSE.equals(RagdollTracker.INSTANCE.burning(fireSheep));
+				FIRE_SPOTS.clear();
+				String[] blocks = {"water", "fire", "lava"};
+				int[] ids = {firePig, fireCow, fireSheep};
+				for (int i = 0; i < ids.length; i++) {
+					for (PhysicsRagdoll ragdoll : PhysicsHost.INSTANCE.ragdolls()) {
+						if (ragdoll.entity.getId() == ids[i] && ragdoll.built() && !ragdoll.failed) {
+							// In the block the torso's underside is in: where a fire lies on the floor under a body.
+							var torso = ragdoll.bodies[ragdoll.torso];
+							int[] spot = {(int) Math.floor(torso.x), (int) Math.floor(torso.y - torso.halfHeight() + 0.05), (int) Math.floor(torso.z), ids[i]};
+							FIRE_SPOTS.add(spot);
+							run(server, "setblock " + spot[0] + " " + spot[1] + " " + spot[2] + " minecraft:" + blocks[i]);
+						}
+					}
+				}
+				corpseFireReport += ", " + FIRE_SPOTS.size() + " of 3 bodies found";
+				corpseFire &= FIRE_SPOTS.size() == 3;
+			}
+			case 705 -> {
+				for (int[] spot : FIRE_SPOTS) {
+					run(server, "setblock " + spot[0] + " " + spot[1] + " " + spot[2] + " minecraft:air");
+				}
+			}
+			case 711 -> {
+				Boolean pig = RagdollTracker.INSTANCE.burning(firePig), cow = RagdollTracker.INSTANCE.burning(fireCow), sheep = RagdollTracker.INSTANCE.burning(fireSheep);
+				corpseFire &= Boolean.FALSE.equals(pig) && Boolean.TRUE.equals(cow) && Boolean.TRUE.equals(sheep) && playerBurning;
+				corpseFireReport += "; the player who died burning: body burning " + playerBurning + "; after: pig put out by water " + Boolean.FALSE.equals(pig) + ", cow lit by fire " + cow + ", sheep lit by lava " + sheep
+						+ "; corpses lit " + CorpseFire.caught + ", put out " + CorpseFire.putOut + ", lit a tick or more after death " + CorpseFire.litLate + " (at most " + CorpseFire.litLateTicks + " ticks)";
+				log("corpse fire: " + corpseFireReport);
+			}
 			case 590 -> {
 				String seen = "no such zombie";
 				for (PhysicsRagdoll ragdoll : PhysicsHost.INSTANCE.ragdolls()) {
@@ -922,7 +1275,7 @@ public final class SelfTest {
 						around[i] = new double[] {Math.cos(a) * 2.2, Math.sin(a) * 2.2};
 					}
 					double[] stand = torsoStand(minecraft, handled, 231.0, around);
-					minecraft.player.setPos(stand[0], stand[1], stand[2]);
+					jump(minecraft, server, stand[0], stand[1], stand[2]);
 					log(String.format(java.util.Locale.ROOT, "standing %s the body to hold to see its torso%s", (int) stand[3] == 0 ? "behind" : "at side " + (int) stand[3] + " of",
 							stand[4] > 0.0 ? "" : " (it is hidden from every side)"));
 					double[] aim = torsoAim(minecraft, handled);
@@ -937,9 +1290,31 @@ public final class SelfTest {
 					face(minecraft, aim[0], aim[1], aim[2]);
 					log(String.format(java.util.Locale.ROOT, "aiming at the torso of the body to hold, %.2f blocks from its middle%s", aim[3],
 							aim[4] > 0.0 ? "" : " (no point of it in sight past its other parts)"));
+					handSeenX = handled.bodies[handled.torso].x;
+					handSeenY = handled.bodies[handled.torso].y;
+					handSeenZ = handled.bodies[handled.torso].z;
+				}
+			}
+			case 651 -> {
+				// Aimed again right before the button is pressed, in case the body still moves. With torsoAim's look kept
+				// clear of the other parts, it is the torso that is held: 4 of 195 games held an arm, a leg or the head
+				// instead, which carry the torso less far (0.74 blocks by an arm, 2026-12-16, Quilt 1.21.2-1.21.4).
+				if (handled != null) {
+					double[] aim = torsoAim(minecraft, handled);
+					face(minecraft, aim[0], aim[1], aim[2]);
 				}
 			}
 			case 652 -> {
+				if (handled != null) {
+					var t = handled.bodies[handled.torso];
+					double fastest = 0.0;
+					for (var b : handled.bodies) {
+						fastest = Math.max(fastest, Math.sqrt(b.vx * b.vx + b.vy * b.vy + b.vz * b.vz));
+					}
+					log(String.format(java.util.Locale.ROOT, "the body to hold moved %.3f blocks since it was aimed at, its fastest part at %.2f, asleep %s; part %d under the look, the torso in sight %s",
+							Math.sqrt((t.x - handSeenX) * (t.x - handSeenX) + (t.y - handSeenY) * (t.y - handSeenY) + (t.z - handSeenZ) * (t.z - handSeenZ)), fastest,
+							handled.island.asleep, BodyHandling.targetPart(), torsoAim(minecraft, handled)[4] > 0.0));
+				}
 				handAimed = handled != null && BodyHandling.target() == handled.entity.getId();
 				handOutlined = BodyHud.drawn > outlinesBefore;
 				// The left mouse button pressed, as the game presses it: the hold hook takes it.
@@ -1062,6 +1437,7 @@ public final class SelfTest {
 				log("scrolling the held body: " + scrolled + ": " + scrollReport);
 			}
 			case 730 -> {
+				watchSwing(server, minecraft.player.getUUID());
 				// The right mouse button while holding: the body is let go and pushed, and the arm swings.
 				if (handled != null) {
 					var t = handled.bodies[handled.torso];
@@ -1145,12 +1521,22 @@ public final class SelfTest {
 				boolean back = backAfterRespawn, goneOnRespawn = goneAfterRespawn;
 				boolean interactions = reachAimed && reachHeld && guideAimRows == 2 && guideHeldRows == 4 && thirdOutlined && scrolled && pushLetGo && armSwung
 						&& serverSwung && pushedOnward && guideToggles;
+				// The mod's own resources are loaded (on Fabric and Quilt, by Fabric API's resource loader, which the jar
+				// carries): without them the settings show their keys, and blood has no textures.
+				translated = net.minecraft.locale.Language.getInstance().has("frostfleeelib.hud.key.attack");
 				boolean handling = handAimed && handOutlined && handHeld && handCarried && handDropped && handShoved && interactions;
 				boolean environment = wingsOnGround && blastThrew && windThrew && pistonPushed && hitchPushed && stallBody && handling;
 				boolean extras = riderBody && (mannequinBody || !HAS_MANNEQUINS) && chestBurnt && netheriteKept && swordBurnt && pushMoved && highBodyFell
 						&& arrowsOnBodies && noArrowsOnLiving && arrowsOnLiving && markingsBurnt && kneesFine && playerArrowsBend && playerSleeveBends
 						&& limbsSteady() && boatBody && cartBody && elytraFollows && skeletonLanded && skeletonLoosened && sulfurBlockFollows
-						&& bloodParticles && bloodStains && bloodOnBodies && bloodOnLiving && screenOpens && environment && RagdollTracker.bodiesBuiltTwice == 0;
+						&& bloodParticles && bloodStains && bloodOnBodies && bloodOnLiving && screenOpens && translated && environment && RagdollTracker.bodiesBuiltTwice == 0
+						&& dismembered && ownSkins && corpseFire && PiecesTest.passed();
+				// A resource pack's model drawn away from its physics (only measured with Entity Model Features: RagdollBuilder).
+				for (String shape : RagdollBuilder.SHAPE_PROBLEMS) {
+					if (!problems.contains(shape)) {
+						problems.add(shape);
+					}
+				}
 				boolean pass = missing.isEmpty() && problems.isEmpty() && drawsAfterMobs > 0 && playerBody && keptPastLifetime && back && goneOnRespawn && farBodyDrawn && extras;
 				log("RESULT " + (pass ? "PASS" : "FAIL") + ": mobs without a body " + missing + ", problems " + problems
 						+ ", posed draws " + drawsAfterMobs + ", player body " + (playerBody ? "followed by the camera" : "missing")
@@ -1165,7 +1551,7 @@ public final class SelfTest {
 						+ (arrowsOnBodies ? ", arrows on bodies" : ", NO arrows on bodies")
 						+ (noArrowsOnLiving && arrowsOnLiving ? ", arrows on the living only with the setting" : ", arrows on the living WRONG")
 						+ (markingsBurnt ? ", horse markings burnt" : ", horse markings NOT burnt")
-						+ (kneesFine ? ", knees and elbows fine" : ", knees and elbows WRONG")
+						+ (kneesFine ? ", knees and elbows fine" : String.format(java.util.Locale.ROOT, ", knees and elbows WRONG (worst %.1f degrees past while landing)", kneeLandingWorst))
 						+ (playerArrowsBend ? ", player arrows follow the bend" : ", player arrows do NOT follow the bend")
 						+ (playerSleeveBends ? ", player sleeves bend" : ", player sleeves do NOT bend")
 						+ (boatBody && cartBody ? ", boat and minecart riders bodies" : ", boat or minecart rider NOT a body")
@@ -1175,6 +1561,11 @@ public final class SelfTest {
 						+ (bloodParticles && bloodStains && bloodOnBodies && bloodOnLiving ? ", blood drawn" : ", blood NOT all drawn (particles " + bloodParticles + ", stains "
 								+ bloodStains + ", bodies " + bloodOnBodies + ", living " + bloodOnLiving + ")")
 						+ (screenOpens ? ", settings screen opens" : ", settings screen does NOT open")
+						+ (translated ? ", own translations loaded" : ", own translations NOT loaded")
+						+ (dismembered ? ", dismemberment cuts off heads and limbs" : ", dismemberment WRONG (" + dismemberReport + ")")
+						+ (PiecesTest.passed() ? ", loose parts each a thing of their own (" + PiecesTest.report + ")" : ", loose parts NOT on their own " + PiecesTest.wrong)
+						+ (ownSkins ? ", each repeated limb has its own blood" : ", repeated limbs do NOT have their own blood (" + ownSkinsReport + ")")
+						+ (corpseFire ? ", corpses burn until water and catch fire" : ", corpse fire WRONG (" + corpseFireReport + ")")
 						+ (wingsOnGround ? ", elytra wings a part" : ", elytra wings NOT a part on the ground")
 						+ (hitchPushed ? ", pushed by a piston in a freeze" : ", NOT pushed by a piston in a freeze")
 						+ (stallBody ? ", a body for a mob killed in a freeze" : ", NO body for a mob killed in a freeze")
@@ -1186,9 +1577,34 @@ public final class SelfTest {
 										+ guideHeldRows + ", outlined in third person " + thirdOutlined + ", scrolled " + scrolled + ", pushed while held " + pushLetGo
 										+ ", arm swung " + armSwung + ", swing seen by the server " + serverSwung + ", moved on " + pushedOnward + ", guide setting " + guideToggles + ")")
 						+ (RagdollTracker.bodiesBuiltTwice == 0 ? ", one body per death" : ", " + RagdollTracker.bodiesBuiltTwice + " deaths given a second body")
-						+ (limbsSteady() ? ", limbs steady" : ", limbs NOT steady (" + PoseWatch.mismatches + " misplaced, " + PoseWatch.jumps + " jumps, " + PoseWatch.shakes
-								+ " shakes, fastest " + Math.round(PoseWatch.fastest) + " degrees a tick)"));
-				minecraft.stop();
+						+ (limbsSteady() ? ", limbs steady (" + PoseWatch.shakes + " shakes in " + PoseWatch.jolts + " jolts, fastest " + Math.round(PoseWatch.fastest) + " degrees a tick)" : ", limbs NOT steady (" + PoseWatch.mismatches + " misplaced, " + PoseWatch.jumps + " jumps, " + PoseWatch.shakes
+								+ " shakes in " + PoseWatch.jolts + " jolts, " + PoseWatch.twitching + " bodies twitching, fastest " + Math.round(PoseWatch.fastest) + " degrees a tick)"));
+				if (!FLICKER_WATCH) {
+					minecraft.stop();
+				}
+			}
+			// The flicker watch's bodies (see FLICKER_WATCH_STEP): a row of mobs four to six blocks ahead, killed, and left
+			// to settle, with the camera looking down at them.
+			case 795 -> {
+				if (FLICKER_WATCH) {
+					minecraft.player.setXRot(35.0F);
+					String[] kinds = {"zombie", "cow", "skeleton", "pig", "villager"};
+					for (int i = 0; i < kinds.length; i++) {
+						run(server, String.format(java.util.Locale.ROOT,
+								"execute at @p rotated ~ 0 run summon minecraft:%s ^%.1f ^ ^%.1f {NoAI:1b,Tags:[\"flickerwatch\"]}", kinds[i], i * 1.5 - 3.0, 4.0 + (i % 2) * 2.0));
+					}
+				}
+			}
+			case 805 -> {
+				if (FLICKER_WATCH) {
+					run(server, "kill @e[tag=flickerwatch]");
+				}
+			}
+			case 870 -> {
+				if (FLICKER_WATCH) {
+					log("flicker watch done: bodies in plain view for " + PhysicsRagdoll.framesInView + " frames, not drawn in " + PhysicsRagdoll.framesMissed + " of them");
+					minecraft.stop();
+				}
 			}
 			default -> {
 			}
@@ -1247,6 +1663,18 @@ public final class SelfTest {
 		}
 	}
 
+	/**
+	 * Looks for the swing of the push on each of the server's own ticks, up to step 738. A swing lasts six of them: a client
+	 * that stood still for half a second found it over when it looked itself (NeoForge 1.21-1.21.1 gate of 2026-12-17).
+	 */
+	private static void watchSwing(MinecraftServer server, java.util.UUID id) {
+		server.addTickable(() -> {
+			if (!serverSwung && inWorld <= 738) {
+				serverSwung = swingingOnServer(server, id);
+			}
+		});
+	}
+
 	/** Whether the server's copy of this player is swinging its arm (a method on 26.3, a field before). */
 	private static boolean swingingOnServer(MinecraftServer server, java.util.UUID id) {
 		var player = server.getPlayerList().getPlayer(id);
@@ -1296,6 +1724,13 @@ public final class SelfTest {
 	private static double[] torsoAim(double eyeX, double eyeY, double eyeZ, PhysicsRagdoll ragdoll) {
 		var eye = new net.minecraft.world.phys.Vec3(eyeX, eyeY, eyeZ);
 		var t = ragdoll.bodies[ragdoll.torso];
+		// First a point with the other parts well out of the way, then any point in sight.
+		double[] clear = torsoAim(eye, t, 0.08);
+		return clear != null ? clear : (clear = torsoAim(eye, t, 0.0)) != null ? clear : new double[] {t.x, t.y, t.z, 0.0, 0.0};
+	}
+
+	/** A point of the torso seen before any other part, also by looks passing this far beside it; null if there is none. */
+	private static double[] torsoAim(net.minecraft.world.phys.Vec3 eye, com.frostfleee.lib.physics.Body t, double beside) {
 		double[] steps = {0.0, 0.6, -0.6};
 		for (double a : steps) {
 			for (double b : steps) {
@@ -1305,19 +1740,10 @@ public final class SelfTest {
 					double cx = t.qy * lz - t.qz * ly, cy = t.qz * lx - t.qx * lz, cz = t.qx * ly - t.qy * lx;
 					double ccx = t.qy * cz - t.qz * cy, ccy = t.qz * cx - t.qx * cz, ccz = t.qx * cy - t.qy * cx;
 					double px = t.x + lx + 2.0 * (t.qw * cx + ccx), py = t.y + ly + 2.0 * (t.qw * cy + ccy), pz = t.z + lz + 2.0 * (t.qw * cz + ccz);
-					double dx = px - eye.x, dy = py - eye.y, dz = pz - eye.z, length = Math.sqrt(dx * dx + dy * dy + dz * dz);
-					dx /= length;
-					dy /= length;
-					dz /= length;
-					double torsoAt = RemoteRagdolls.hit(t, eye.x, eye.y, eye.z, dx, dy, dz);
-					boolean first = torsoAt >= 0.0;
-					for (PhysicsRagdoll other : PhysicsHost.INSTANCE.ragdolls()) {
-						for (int i = 0; first && i < other.bodies.length; i++) {
-							if (other.bodies[i] != t) {
-								double at = RemoteRagdolls.hit(other.bodies[i], eye.x, eye.y, eye.z, dx, dy, dz);
-								first = at < 0.0 || at > torsoAt;
-							}
-						}
+					boolean first = torsoFirst(eye, t, px, py, pz);
+					for (int i = 0; first && beside > 0.0 && i < 6; i++) {
+						double off = i % 2 == 0 ? beside : -beside;
+						first = torsoFirst(eye, t, px + (i / 2 == 0 ? off : 0.0), py + (i / 2 == 1 ? off : 0.0), pz + (i / 2 == 2 ? off : 0.0));
 					}
 					if (first) {
 						return new double[] {px, py, pz, Math.sqrt((px - t.x) * (px - t.x) + (py - t.y) * (py - t.y) + (pz - t.z) * (pz - t.z)), 1.0};
@@ -1325,10 +1751,39 @@ public final class SelfTest {
 				}
 			}
 		}
-		return new double[] {t.x, t.y, t.z, 0.0, 0.0};
+		return null;
 	}
 
-	private static void face(Minecraft minecraft, double x, double y, double z) {
+	/** Whether a look from the eye through this point meets the torso before any other part of any body. */
+	private static boolean torsoFirst(net.minecraft.world.phys.Vec3 eye, com.frostfleee.lib.physics.Body t, double px, double py, double pz) {
+		double dx = px - eye.x, dy = py - eye.y, dz = pz - eye.z, length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+		dx /= length;
+		dy /= length;
+		dz /= length;
+		double torsoAt = RemoteRagdolls.hit(t, eye.x, eye.y, eye.z, dx, dy, dz);
+		boolean first = torsoAt >= 0.0;
+		for (PhysicsRagdoll other : PhysicsHost.INSTANCE.ragdolls()) {
+			for (int i = 0; first && i < other.bodies.length; i++) {
+				if (other.bodies[i] != t) {
+					double at = RemoteRagdolls.hit(other.bodies[i], eye.x, eye.y, eye.z, dx, dy, dz);
+					first = at < 0.0 || at > torsoAt;
+				}
+			}
+		}
+		return first;
+	}
+
+	/**
+	 * Moves the player at once, on the client and on the server. Moved on the client alone, the server could call the
+	 * move wrong and put the player back: once in 560 games (2026-12-12, Quilt 1.21.4, during a stall) "moved wrongly!"
+	 * undid the move to the body to hold, and the look missed it. The server's teleport keeps the look as it is.
+	 */
+	static void jump(Minecraft minecraft, MinecraftServer server, double x, double y, double z) {
+		minecraft.player.setPos(x, y, z);
+		run(server, String.format(java.util.Locale.ROOT, "tp @p %.5f %.5f %.5f", x, y, z));
+	}
+
+	public static void face(Minecraft minecraft, double x, double y, double z) {
 		var eye = minecraft.player.getEyePosition();
 		double dx = x - eye.x, dy = y - eye.y, dz = z - eye.z;
 		minecraft.player.setYRot((float) Math.toDegrees(Math.atan2(-dx, dz)));
@@ -1358,11 +1813,11 @@ public final class SelfTest {
 
 	/** No body part drawn off its body, jumping, or thrashing: what a limb glitch looks like to the pose watch. */
 	private static boolean limbsSteady() {
-		return PoseWatch.mismatches == 0 && PoseWatch.jumps == 0 && PoseWatch.shakes <= 8 && PoseWatch.fastest <= 70.0;
+		return PoseWatch.mismatches == 0 && PoseWatch.jumps == 0 && PoseWatch.jolts <= 8 && PoseWatch.twitching == 0 && PoseWatch.fastest <= 70.0;
 	}
 
 	private static void stickArrows(MinecraftServer server, int count) {
-		server.execute(() -> {
+		onServer(server, () -> {
 			StringBuilder given = new StringBuilder();
 			for (net.minecraft.server.level.ServerLevel level : server.getAllLevels()) {
 				for (net.minecraft.world.entity.Entity entity : level.getAllEntities()) {
@@ -1391,16 +1846,35 @@ public final class SelfTest {
 
 	private static void report(Minecraft minecraft) {
 		var lines = RagdollTracker.INSTANCE.physicsReport();
-		log(lines.size() + " physics bodies, " + PhysicsPoseApplier.writes + " posed draws so far, " + PhysicsHost.retiredForTime + " let go early for time");
+		log(lines.size() + " physics bodies, " + PhysicsPoseApplier.writes + " posed draws so far");
 		for (String line : lines) {
 			log("  " + line);
 		}
 	}
 
 	static void run(MinecraftServer server, String... commands) {
-		server.execute(() -> {
+		onServer(server, () -> {
 			for (String command : commands) {
 				server.getCommands().performPrefixedCommand(server.createCommandSourceStack().withSuppressedOutput(), command);
+			}
+		});
+	}
+
+	/** The work given to the server that it has not done yet (see tick: the steps wait for it). */
+	private static final java.util.concurrent.atomic.AtomicInteger SERVER_PENDING = new java.util.concurrent.atomic.AtomicInteger();
+
+	/**
+	 * Gives the server work to do on its own thread, counted until it is done. The server takes such work only when a tick
+	 * leaves it time: a server running behind runs tick after tick first. Twice on 2026-12-07 the arrows of step 141 were
+	 * put on 14 ticks later, after step 149 had looked for them.
+	 */
+	static void onServer(MinecraftServer server, Runnable task) {
+		SERVER_PENDING.incrementAndGet();
+		server.execute(() -> {
+			try {
+				task.run();
+			} finally {
+				SERVER_PENDING.decrementAndGet();
 			}
 		});
 	}

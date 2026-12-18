@@ -78,6 +78,7 @@ public final class PoseKeeper {
 		for (ModelPart root : ROOTS) {
 			LimbSplitter.rest(root);
 			PhysicsRagdoll.showHidden(root);
+			SkinBands.rest(root);
 		}
 		ROOTS.clear();
 		PARTS.clear();

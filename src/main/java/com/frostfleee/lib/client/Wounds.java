@@ -48,7 +48,9 @@ public final class Wounds {
 
 	/** Puts on the render state how much blood this mob shows, while the entity is at hand. */
 	static void note(EntityRenderState state, LivingEntity entity) {
-		RagdollRenderData.setWounds(state, of(entity));
+		int wounds = of(entity);
+		RagdollRenderData.setWounds(state, wounds);
+		((RagdollRenderData.Holder) state).frostfleeelib$setWoundedEntity(wounds > 0 ? entity : null);
 	}
 
 	/**
@@ -71,7 +73,8 @@ public final class Wounds {
 
 	/** The texture a living mob is drawn with for its wounds (1.21 and 1.21.1, which have no render state for it). */
 	public static <T> T livingTexture(T base, LivingEntity entity) {
-		return texture(base, of(entity), true);
+		int wounds = of(entity);
+		return wounds <= 0 ? base : texture(EtfCompat.variant(entity, base), wounds, true);
 	}
 
 	/** The texture to draw a mob with for its wounds: a painted copy, or the texture itself when there are none. */

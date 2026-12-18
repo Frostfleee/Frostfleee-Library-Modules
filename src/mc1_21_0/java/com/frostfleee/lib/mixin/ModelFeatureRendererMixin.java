@@ -30,7 +30,7 @@ abstract class ModelFeatureRendererMixin {
 		}
 		Model model = (Model) (Object) this;
 		PoseKeeper.remember(model);
-		if (!PhysicsPoseApplier.apply(model, state, poseStack.last().pose())) {
+		if (!PhysicsPoseApplier.drawNow(model, state, poseStack.last().pose(), buffer)) {
 			JointApplier.apply(model, state);
 		}
 		com.frostfleee.lib.client.BodyOutline.capture(model, state, poseStack.last().pose());

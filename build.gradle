@@ -50,6 +50,11 @@ repositories {
 	}
 }
 
+// The Fabric API modules both jars carry (see nested-fabric-api.gradle).
+ext.nestedTable = file('nested-fabric-api.properties')
+ext.nestedCompat = compat
+apply from: 'nested-fabric-api.gradle'
+
 dependencies {
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	if (loader == 'quilt' && project.hasProperty('quiltRun')) {
@@ -63,19 +68,23 @@ dependencies {
 	} else {
 		implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 	}
-	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
-	// The Fabric jar carries the Fabric API modules it uses, so players need no Fabric API of their own; the loader keeps
-	// the newest copy of each when several mods (or Fabric API itself) bring one. Quilt players have the Quilted Fabric
-	// API instead, so the Quilt jar carries none.
-	if (loader == 'fabric') {
-		['fabric-api-base', 'fabric-lifecycle-events-v1', 'fabric-rendering-v1'].each { include fabricApi.module(it, project.fabric_api_version) }
+	// Both jars carry the Fabric API modules they need (see nested-fabric-api.gradle). A Quilt run (-PquiltRun) has
+	// only those, not all of Fabric API or Mod Menu, like a player with neither; a Fabric run has all of Fabric API.
+	if (loader == 'quilt') {
+		compileOnly "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+		testImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+		nestedModulesFor(project.minecraft_version).each { localRuntime it }
+	} else {
+		implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 	}
 
 	compileOnly("com.terraformersmc:modmenu:${project.modmenu_version}") {
 		transitive = false
 	}
-	localRuntime("com.terraformersmc:modmenu:${project.modmenu_version}") {
-		transitive = false
+	if (loader != 'quilt') {
+		localRuntime("com.terraformersmc:modmenu:${project.modmenu_version}") {
+			transitive = false
+		}
 	}
 
 	testImplementation platform("org.junit:junit-bom:${project.junit_version}")
@@ -89,7 +98,7 @@ processResources {
 	inputs.property "version", version
 	inputs.property "minecraftRange", minecraftRange
 	// Gradle does not see edits to the filters below: bump this when changing them, so the resources are rebuilt.
-	inputs.property "filterRevision", 2
+	inputs.property "filterRevision", 3
 
 	// Quilt reads ">=26.2 <26.4" as one bound; it takes the two bounds as {"all": [">=26.2", "<26.4"]}.
 	def quiltMinecraftRange = '{ "all": [' + minecraftRange.split(' ').collect { '"' + it + '"' }.join(', ') + '] }'
@@ -125,6 +134,17 @@ jar {
 // -Pselftest makes ./gradlew runClient create a world, kill some mobs and the player, log SELFTEST lines and quit
 // (see SelfTest).
 loom {
+	// A Quilt build compiles against all of Fabric API, but its runs have only the modules the jar carries for that game
+	// version. Loom would build the interfaces Fabric API adds to the game's classes into the game itself, naming
+	// classes those older modules lack (the game then fails to start); a real game only has the ones its modules add.
+	// (On 26.x Fabric API adds them, and opens classes, with class tweakers marked transitive: those are not applied
+	// either. The game's own run applies the ones the running modules have.)
+	if (loader == 'quilt') {
+		interfaceInjection {
+			enableDependencyInterfaceInjection = false
+		}
+		enableTransitiveAccessWideners = false
+	}
 	runs {
 		client {
 			if (project.hasProperty('selftest')) {

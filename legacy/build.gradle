@@ -27,6 +27,14 @@ sourceSets {
 
 // ./gradlew -p legacy runClient starts the game with the mod, for checking it loads; Mixin lists what it changes.
 loom {
+	// A Quilt build compiles against all of Fabric API, but its runs have only the modules the jar carries for that game
+	// version. Loom would build the interfaces Fabric API adds to the game's classes into the game itself, naming
+	// classes those older modules lack (the game then fails to start); a real game only has the ones its modules add.
+	if (loader == 'quilt') {
+		interfaceInjection {
+			enableDependencyInterfaceInjection = false
+		}
+	}
 	runs {
 		client {
 			vmArg '-Dmixin.debug.verbose=true'
@@ -68,6 +76,11 @@ repositories {
 	}
 }
 
+// The Fabric API modules both jars carry (see nested-fabric-api.gradle).
+ext.nestedTable = file('../nested-fabric-api.properties')
+ext.nestedCompat = compat
+apply from: '../nested-fabric-api.gradle'
+
 dependencies {
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	mappings loom.officialMojangMappings()
@@ -82,14 +95,13 @@ dependencies {
 	} else {
 		modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
 	}
-	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
-	// The Fabric jar carries the Fabric API modules it uses, so players need no Fabric API of their own; the loader keeps
-	// the newest copy of each when several mods (or Fabric API itself) bring one. Quilt players have the Quilted Fabric
-	// API instead, so the Quilt jar carries none.
-	if (loader == 'fabric') {
-		// (1.21.x uses no rendering events: carrying the rendering module built for the group's newest version could
-		// replace a player's own on the group's older versions, whose rendering differs.)
-		['fabric-api-base', 'fabric-lifecycle-events-v1'].each { include fabricApi.module(it, project.fabric_api_version) }
+	// Both jars carry the Fabric API modules they need (see nested-fabric-api.gradle). A Quilt run (-PquiltRun) has
+	// only those, not all of Fabric API, like a player without it; a Fabric run has all of Fabric API.
+	if (loader == 'quilt') {
+		modCompileOnly "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+		nestedModulesFor(project.minecraft_version).each { modLocalRuntime it }
+	} else {
+		modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 	}
 	modCompileOnly("com.terraformersmc:modmenu:${project.modmenu_version}") {
 		transitive = false
@@ -104,12 +116,12 @@ processResources {
 	// the mixin list depends on the game version; bump filterRevision when editing the filters below
 	inputs.property 'compat', compat
 	// Gradle does not see edits to the filters below: bump this when changing them, so the resources are rebuilt.
-	inputs.property 'filterRevision', 6
+	inputs.property 'filterRevision', 7
 	filesMatching(["fabric.mod.json", "quilt.mod.json"]) {
 		expand props
 		// 1.21.x runs on Java 21, and adds ghost bodies with a mixin of its own.
 		filter { it.replace('">=25"', '">=21"') }
-		// No rendering module on 1.21.x (see the dependencies above).
+		// No rendering module on 1.21.x: it uses no rendering events.
 		filter { it.trim() == '"fabric-rendering-v1": "*"' ? '' : it.replace('"fabric-lifecycle-events-v1": "*",', '"fabric-lifecycle-events-v1": "*"') }
 		filter { it.replace('"config": "frostfleeelib.mixins.json",', '"config": "frostfleeelib.mixins.json", "environment": "client" }, { "config": "frostfleeelib.ghosts.mixins.json",') }
 		filter { it.replace('"mixin": "frostfleeelib.mixins.json",', '"mixin": ["frostfleeelib.mixins.json", "frostfleeelib.ghosts.mixins.json"],') }

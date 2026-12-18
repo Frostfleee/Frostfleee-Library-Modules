@@ -13,7 +13,7 @@ The library is tested through the mods that use it: Ragdoll Deaths' sections bel
 
 **Automatic screenshots.** `./gradlew runClientGameTest -PvisualTests` opens a fresh flat test world by itself, stages a hit up close, a TNT blast, a fall off a ledge, a burning zombie falling 40 blocks and a body in a flowing channel, then closes. Screenshots land in `build/run/clientGameTest/screenshots`. It's a quick first look before the manual checks below.
 
-**Every loader and game version.** `./selftest-all.sh all` starts the game once per release jar group (Fabric, Quilt, NeoForge and Forge, 1.21 to 26.3) with `-Dragdolldeaths.selftest=true`. Each run creates a world, kills fifteen mobs (zombie, skeleton, creeper, spider, cow, shulker, slime, villager, enderman, piglin, horse, wolf, cat, pillager, vindicator) on a stone stage in the sky, carries one more body 90 blocks from where its mob died, kills the player, respawns, takes three screenshots, and prints one line: `PASS` when every mob became a physics body with nothing inside a block, the bodies were drawn, the dead player's body was there and followed by the death camera, it outlasted the body lifetime (Player Body Until Respawn), it was gone after the respawn, and the far-carried body was still drawn. With `EMF=1` in front, it runs with Entity Model Features and resource packs made for it (Fresh Animations, AL's packs) installed, then takes them out again. `EDGES=1` adds the oldest version of the groups built against a newer one; `./selftest.sh <loader> <-P...>` runs a single one (see `selftest-all.sh` for the values). Quilt runs start the game on the Quilt loader itself (`-PquiltRun`).
+**Every loader and game version.** `./selftest-all.sh all` starts the game once per release jar group (Fabric, Quilt, NeoForge and Forge, 1.21 to 26.3) with `-Dragdolldeaths.selftest=true`. Each run creates a world, kills sixteen mobs (zombie, skeleton, creeper, spider, cow, shulker, slime, villager, enderman, piglin, horse, wolf, cat, pillager, vindicator, pig) on a stone stage in the sky, carries one more body 90 blocks from where its mob died, kills the player, respawns, takes three screenshots, and prints one line: `PASS` when every mob became a physics body with nothing inside a block, the bodies were drawn, the dead player's body was there and followed by the death camera, it outlasted the body lifetime (Player Body Until Respawn), it was gone after the respawn, and the far-carried body was still drawn. With `EMF=1` in front, it runs with Entity Model Features and resource packs made for it (Fresh Animations, AL's packs) installed, then takes them out again. `EDGES=1` adds the oldest version of the groups built against a newer one; `./selftest.sh <loader> <-P...>` runs a single one (see `selftest-all.sh` for the values). Quilt runs start the game on the Quilt loader itself (`-PquiltRun`).
 
 **Before calling a version finished:** `./release-check.sh` runs everything above, checks that nothing was left out, builds the release jars and checks them. It must end with `RELEASE CHECK PASSED`. `./release-check.sh --quick` is the fast version without the game.
 
@@ -287,7 +287,7 @@ The self-test (`./selftest-all.sh`) checks most of this by itself: three arrows 
 - [x] Players keep the game's own stuck arrows, with no second set on top
 - [x] *Knees and Elbows* is in the Physics section, without "(Beta)", and off after *Reset to Defaults*
 - [x] With it on, a zombie, a villager with free arms (a pillager) and a player: knees fold backward only, elbows forward only, never past about 89 degrees and never the wrong way
-  - Known since 1.2.1, to be fixed in 1.2.3: a hard landing (a drop of about 4 blocks) can fold a knee or elbow past its stop for a moment, up to about 28 degrees, before it eases back. The self-test checks the bend once the body rests, and logs the landing's worst.
+  - Fixed in 1.2.3: a hard landing (a drop of about 4 blocks) folded a knee or elbow past its stop for a moment, up to about 28 degrees. Now it stays within about 3 degrees of it. The self-test checks the knee zombie every tick from its death, the landing included.
 - [x] From every side, at every bend: no gap at a knee or elbow, and no way to see inside a limb. Armor on the limb too
 - [x] A skeleton with it on still breaks apart
 - [x] A player with arrows in them, with it on: sleeves and trouser legs bend with the limb, and an arrow in a shin or forearm follows it
@@ -345,6 +345,55 @@ The first version of the library. Everything in sections 1 to 21 is the client d
 - [ ] On a dedicated server (NeoForge, Forge, Fabric): the library loads without errors on the server side
 - [ ] See Ragdoll Deaths' TESTING.md, "New in 1.2.2" (section 22): with Ragdoll Stuff, the corpses follow Ragdoll Deaths' settings: knees and elbows with no gap at the waist, skeletons coming apart, strengths, lifetime, a dedicated server's own `config/ragdolldeaths.json`. Unit tests: `RigKneesTest`, `CarryOverTest`
 - [ ] See Ragdoll Deaths' TESTING.md, "New in 1.2.2": lying bodies thrown by TNT and wind charges, pushed by pistons and carried by currents; legs that never pass through each other; an elytra's wings that stop at walls; and the body interactions (hold from as far as the reach goes, the scroll wheel, push while holding, the arm swing, the outline in third person, the guide)
+
+## 23. New in 1.0.1
+
+Resource packs made for Entity Model Features (GitHub issue 9 of Ragdoll Deaths): `EMF=1 ./selftest-all.sh fabric 26.2-26.3` runs the self-test with EMF, ETF, Fresh Animations and AL's packs and fails on any part of a pack-model body drawn away from its physics. Dismemberment: the self-test turns it on, kills a zombie and a cow at step 313 and needs each to lose five parts, every cut bleeding (`dismemberment cuts off heads and limbs`). Neither looks at the pictures:
+
+- [ ] With Fresh Animations on Fabric 26.3: a creeper, a pig, a cow, a wolf and an enderman each fall in one piece looking like the pack's model, legs below the body, the head moving as the head
+- [ ] Dismemberment and Blood on: the head, arms and legs of a zombie, a cow and a player come off, lie loose until the body goes, and bleed from both sides of each cut
+- [ ] Dismemberment with Knees and Elbows: a whole limb comes off in one piece; a skeleton, a snow golem and a blaze still come apart their own way
+
+Repeated parts' own skins (`SkinBands`): the self-test needs the cut cow's skin stacked once per leg (4 bands or more), the other three bands bleeding their own way, and the bands drawn (`each repeated limb has its own blood`). It does not look at them:
+
+- [ ] Blood on: a dead cow's, a spider's and a horse's legs each show their own blood, not the same splotches on every leg
+- [ ] A cow that dies with one leg in lava: only that leg is burnt
+- [ ] Nothing drawn wrong: a living cow and a spider next to the bodies look normal, a dead spider's eyes stay on its head, a dead villager's clothes and a dead horse's markings sit where they should, and a charged creeper's swirl still covers it
+- [ ] The same with Knees and Elbows on (each leg's two halves share its skin), and on a 1.21.1 and a 1.21.4 jar (they find the skin's draw another way)
+
+The 1.2.2 leftovers. Knees while landing: `KneeLandingTest`, and the self-test's knee zombie every tick until it rests. Living ragdolls in a narrow bubble column: `LimpBubbleShaftTest`. Pistons and the time limit are covered by the self-test's piston pushes and its 20-body kill. By hand:
+
+- [ ] Knees and Elbows on: drop zombies and players from 4 to 10 blocks; no knee or elbow bends backwards or past its stop as they land, and they still flop naturally
+- [ ] Kill 60 mobs at once in a busy spot: none of the bodies vanishes before its lifetime (or before Max Active Ragdolls makes room); the game stays smooth enough
+- [ ] A row of pistons firing into bodies lying in front of them: each body is pushed clear, none is left in the piston's head
+- [ ] With Ragdoll Stuff: go limp (R) in a soul sand bubble column one block wide, as a zombie and as a player: the body rises
+
+Hard landings (`PhysicsWorld.unbury`). The probe `RAGDOLL_FALL=1 ./selftest-all.sh fabric 26.1.x` (`FallTest`) drops 80 mobs about 55 blocks onto rough stone and follows every body each tick; its `FALL RESULT` line must say 0 had a part inside a block (before the fix 8 of 38 did, for up to 4 ticks). The self-test's 140-step report fails on any part inside a block. Limbs that come off (`Dismemberment.cut`): their own knee or elbow damped 20, and spin drag 6; the self-test's steady-limbs limit (70 degrees a tick) covers them, and was the check that found them whipping and rolling. By hand:
+
+- [ ] Drop zombies, skeletons, horses and endermen from 60 blocks onto stone, stairs and a hillside: no arm, leg or head is seen inside the ground as they land, and the bodies still land and flop naturally
+- [ ] Dismemberment on, with and without Knees and Elbows: cut-off limbs flop and come to rest within a second; none spins, whips or rolls away
+
+Fabric API inside the Fabric and Quilt jars, the modules made for each game version (the library's `nested-fabric-api.gradle`). The Quilt runs of the self-test have no Fabric API or Mod Menu, only the modules the jar carries for that game version, on the newest (`./selftest-all.sh quilt`) and the oldest (`EDGES=1 ./selftest-all.sh quilt edge`) version of each group; they need the mod's own translations loaded (`own translations loaded`) and blood drawn.
+
+- [ ] Each Fabric and each Quilt release jar alone in a fresh `mods` folder, no Fabric API: the game starts, the settings (with Mod Menu added) show their names, not keys, and a killed zombie bleeds drops and stains
+- [ ] The same on the oldest game version each jar covers (1.21, 1.21.2, 1.21.5, 1.21.9, 26.1, 26.2)
+- [ ] With the newest Fabric API for that game version next to it, on Fabric and on Quilt: the same, and the log shows no module refused or loaded twice
+- [ ] Quilt 1.21 with the Quilted Fabric API (11.0.0-alpha.3) next to it: the game starts and bodies bleed
+
+Burning corpses (`CorpseFire`). The self-test's corpse fire check covers water, fire, lava and a player who dies burning. By hand:
+
+- [ ] A zombie killed by fire keeps burning on the ground; walking it into water (or rain) puts it out with a hiss
+- [ ] A body pushed into lava or onto a fire block catches fire
+- [ ] Die burning in lava's edge as a player: your body keeps burning while you watch it
+
+Loose parts and outlines. `LoosePartsTest`: holding or shoving one part of a body whose joints all came apart moves no other part (a whole body still comes along). The self-test needs the dismembered zombie and cow to have no hinges with Knees and Elbows on, and a point behind the camera left off the screen. By hand:
+
+- [ ] Hold a skeleton's bone, a blaze rod, a breeze piece and a cut-off arm, swing round, then push one: no other part moves
+- [ ] Look at one loose part with the others behind you (1.21.9 and later): no outlines float in the sky
+
+Bodies hit hard (`PhysicsWorld.projectSwing`). `BlastSettleTest` throws 600 lying zombies, cows and skeletons each with a blast: no zombie or cow may end with a limb folded past its stop. The self-test fails when one body keeps shaking, or on more than eight jolts in a game (limbs of one body jolting in one tick, as on landing, count once), and its result says how many there were. By hand:
+
+- [ ] Blow up lying zombies, skeletons and cows with TNT, ten or more at a time, several times: every body goes still within a few seconds, no leg stays folded through its body, and none jumps or climbs a wall as a leg swings back out (a whole skeleton balanced on its head may still swing a leg now and then)
 
 ## Reporting
 

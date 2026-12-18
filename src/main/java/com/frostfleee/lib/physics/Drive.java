@@ -33,8 +33,12 @@ public final class Drive {
 		b.vy += dy * (speed - along);
 		b.vz += dz * (speed - along);
 		double total = 0.0;
-		for (Body part : bodies) {
-			total += part.mass;
+		// Only what is still joined to it holds it back: not the parts that came off (see Dismemberment).
+		boolean[] joined = Hold.joined(bodies, b.index);
+		for (int i = 0; i < bodies.length; i++) {
+			if (joined[i]) {
+				total += bodies[i].mass;
+			}
 		}
 		if (b.mass > 0.0) {
 			b.driveWeight = Math.max(1.0, WEIGHT * total / b.mass);

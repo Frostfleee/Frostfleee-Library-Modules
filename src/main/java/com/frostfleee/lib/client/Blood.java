@@ -51,6 +51,8 @@ final class Blood {
 
 	/** For the self-test: how many blood particles and stains were made. */
 	static long particles, stains;
+	/** For the self-test: how many cuts (Dismemberment) sprayed blood. */
+	static long cutSprays;
 
 	private Blood() {
 	}
@@ -83,7 +85,15 @@ final class Blood {
 	 * The spray of the killing blow, from the part it struck (the one it set moving fastest), out along the way it was
 	 * thrown. A harder blow sprays more; a death with no blow (poison, a /kill) only a little.
 	 */
+	/** For the self-tests: how many times a body has bled from a blow (a death, a hit while limp). */
+	static int blows() {
+		return blows;
+	}
+
+	private static int blows;
+
 	static void blow(PhysicsRagdoll ragdoll, double strength) {
+		blows++;
 		Body struck = null;
 		double fastest = -1.0;
 		for (Body body : ragdoll.bodies) {
@@ -104,6 +114,41 @@ final class Blood {
 	static void blow(LivingEntity entity, double strength) {
 		Vec3 middle = entity.position().add(0.0, com.frostfleee.lib.world.Wearer.standingHeight(entity) * 0.6, 0.0);
 		spray(entity.level(), middle, entity.getDeltaMovement().scale(20.0), strength);
+	}
+
+	/**
+	 * Dismemberment: a spray from each place a part came off, out the way the part flies off, and a puff of mist. The
+	 * stumps then drip for a while (see {@link #tick}).
+	 */
+	static void cuts(PhysicsRagdoll ragdoll) {
+		for (com.frostfleee.lib.physics.Joint cut : ragdoll.cuts) {
+			cutSpray(ragdoll.entity.level(), cut);
+		}
+	}
+
+	/** The same for a corpse the server runs: its parts that came off, by the server's body index. */
+	static void remoteCuts(PhysicsRagdoll ragdoll, int[] serverParts) {
+		for (com.frostfleee.lib.physics.Joint joint : ragdoll.island.joints) {
+			int child = java.util.Arrays.asList(ragdoll.bodies).indexOf(joint.b);
+			int server = child < 0 ? -1 : ragdoll.serverIndexOf(child);
+			for (int part : serverParts) {
+				if (server >= 0 && server == part) {
+					cutSpray(ragdoll.entity.level(), joint);
+				}
+			}
+		}
+	}
+
+	/** The spray from one cut, at the joint where the part came off. */
+	static void cutSpray(Level level, com.frostfleee.lib.physics.Joint cut) {
+		cutSprays++;
+		double[] at = cut.anchorInWorld(true);
+		Body part = cut.b;
+		// Out from the body, the way the freed part sits from its parent, plus the part's own speed.
+		double ox = part.x - cut.a.x, oy = part.y - cut.a.y, oz = part.z - cut.a.z;
+		double length = Math.sqrt(ox * ox + oy * oy + oz * oz);
+		Vec3 out = length > 1.0E-3 ? new Vec3(ox / length * 2.0 + part.vx, oy / length * 2.0 + part.vy, oz / length * 2.0 + part.vz) : new Vec3(part.vx, part.vy, part.vz);
+		spray(level, new Vec3(at[0], at[1], at[2]), out, 0.6);
 	}
 
 	private static void spray(Level level, Vec3 at, Vec3 thrown, double strength) {
@@ -190,9 +235,23 @@ final class Blood {
 		Body b = ragdoll.bodies[i];
 		boolean wet = ragdoll.wet != null && ragdoll.wet[i];
 		ragdoll.bleedTicks++;
-		if (ragdoll.bleedTicks < DRIP_TICKS && !wet && random.nextFloat() < 0.4F * (1.0F - ragdoll.bleedTicks / (float) DRIP_TICKS)) {
+		float fading = 1.0F - ragdoll.bleedTicks / (float) DRIP_TICKS;
+		if (ragdoll.bleedTicks < DRIP_TICKS && !wet && random.nextFloat() < 0.4F * fading) {
 			drop(b.x + (random.nextDouble() - 0.5) * 0.2, b.y - b.halfHeight() * 0.5, b.z + (random.nextDouble() - 0.5) * 0.2,
 					0.0, -0.02, 0.0, random);
+		}
+		// Dismemberment: both sides of each cut drip, the stump on the body and the end of the part that came off.
+		if (ragdoll.bleedTicks < DRIP_TICKS) {
+			for (com.frostfleee.lib.physics.Joint cut : ragdoll.cuts) {
+				for (boolean onParent : new boolean[] {true, false}) {
+					if (random.nextFloat() < 0.3F * fading) {
+						double[] at = cut.anchorInWorld(onParent);
+						if (level.getFluidState(BlockPos.containing(at[0], at[1], at[2])).isEmpty()) {
+							drop(at[0] + (random.nextDouble() - 0.5) * 0.1, at[1], at[2] + (random.nextDouble() - 0.5) * 0.1, 0.0, -0.02, 0.0, random);
+						}
+					}
+				}
+			}
 		}
 		// The pool: a few stains under the wound, spreading one after another once the body lies still.
 		boolean still = b.vx * b.vx + b.vy * b.vy + b.vz * b.vz < 0.25;

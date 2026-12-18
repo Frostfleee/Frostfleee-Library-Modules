@@ -25,6 +25,25 @@ public final class Hold {
 	private Hold() {
 	}
 
+	/** Which parts are joined to part {@code held}, through joints part to part (itself included). */
+	public static boolean[] joined(Body[] bodies, int held) {
+		boolean[] joined = new boolean[bodies.length];
+		int[] queue = new int[bodies.length];
+		int head = 0, tail = 0;
+		joined[held] = true;
+		queue[tail++] = held;
+		while (head < tail) {
+			Body b = bodies[queue[head++]];
+			for (int other : b.linked) {
+				if (other >= 0 && other < bodies.length && !joined[other]) {
+					joined[other] = true;
+					queue[tail++] = other;
+				}
+			}
+		}
+		return joined;
+	}
+
 	/**
 	 * Pulls part {@code held} of the body towards (x, y, z) and turns it with its holder; called before each physics
 	 * step while it is held.
@@ -33,8 +52,15 @@ public final class Hold {
 	 *     player's yaw in degrees is {@code -Math.toRadians(yaw)}
 	 */
 	public static void pull(Body[] bodies, int held, double x, double y, double z, double turn) {
+		// Only the parts still jointed to the one held come with it: a part that came off (a skeleton's bones, a blaze's
+		// rods, a limb cut off by Dismemberment) lies on its own, untouched by a hold on another.
+		boolean[] joined = joined(bodies, held);
 		double total = 0.0;
 		for (int i = 0; i < bodies.length; i++) {
+			if (!joined[i]) {
+				// Another piece, which someone else may be holding.
+				continue;
+			}
 			Body b = bodies[i];
 			total += b.mass;
 			b.heldWeight = 1.0;
@@ -60,15 +86,20 @@ public final class Hold {
 			b.gripQz = fw * b.qz + fy * b.qx;
 			b.gripQw = fw * b.qw + fy * b.qy;
 			// And where every other part lies from the grip, seen from the holder: turned back by their facing.
-			for (Body other : bodies) {
+			for (int i = 0; i < bodies.length; i++) {
+				if (!joined[i]) {
+					continue;
+				}
+				Body other = bodies[i];
 				double dx = other.x - x, dz = other.z - z;
 				other.gripDx = turnCos * dx - turnSin * dz;
 				other.gripDz = turnSin * dx + turnCos * dz;
 			}
 		}
 		// The rest of the body is drawn round with the grip along the ground (see FOLLOW_SPRING).
-		for (Body other : bodies) {
-			if (other == b) {
+		for (int i = 0; i < bodies.length; i++) {
+			Body other = bodies[i];
+			if (other == b || !joined[i]) {
 				continue;
 			}
 			double wantX = x + turnCos * other.gripDx + turnSin * other.gripDz, wantZ = z - turnSin * other.gripDx + turnCos * other.gripDz;
@@ -99,11 +130,17 @@ public final class Hold {
 		b.wz = ez * k;
 	}
 
-	/** The body is let go: every part weighs what it does again. */
-	public static void release(Body[] bodies) {
-		for (Body b : bodies) {
-			b.heldWeight = 1.0;
-			b.gripped = false;
+	/**
+	 * The body is let go by this part: it and every part joined to it weigh what they do again. A piece that came off
+	 * and that someone else holds stays held.
+	 */
+	public static void release(Body[] bodies, int held) {
+		boolean[] joined = joined(bodies, held);
+		for (int i = 0; i < bodies.length; i++) {
+			if (joined[i]) {
+				bodies[i].heldWeight = 1.0;
+				bodies[i].gripped = false;
+			}
 		}
 	}
 }

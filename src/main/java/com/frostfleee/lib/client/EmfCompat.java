@@ -45,6 +45,41 @@ public final class EmfCompat {
 		}
 	}
 
+	private static Method animateNoPause;
+	private static Method resetToPack;
+	private static boolean animateLooked;
+
+	/**
+	 * Has EMF run the pack's animations on a model root it swapped in, for the mob being drawn now, even though that mob's
+	 * animations are paused. A pack such as Fresh Animations puts its model together in its animations (a pig's legs are
+	 * moved 24 pixels into place there): paused, the game's reset leaves the pack's raw pose, legs inside the body and a
+	 * creeper's torso a block off (GitHub issue 9). The body is built from the pose this gives, and keeps it
+	 * (PhysicsRagdoll.packPoses). False when the root is not EMF's or EMF could not be asked.
+	 */
+	static boolean animateNow(net.minecraft.client.model.geom.ModelPart root) {
+		if (!root.getClass().getName().startsWith("traben.")) {
+			return false;
+		}
+		try {
+			if (!animateLooked) {
+				animateLooked = true;
+				resetToPack = root.getClass().getMethod("resetVanillaPartsToDefaults");
+				animateNoPause = root.getClass().getMethod("animateNoPause");
+			}
+			if (animateNoPause == null) {
+				return false;
+			}
+			// As EMF does before animating: the vanilla parts get the pack's own pose first (a pack can move a limb's
+			// pivot), then the pack's animations run.
+			resetToPack.invoke(root);
+			animateNoPause.invoke(root);
+			return true;
+		} catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+			RagdollClient.LOGGER.warn("Entity Model Features could not pose a resource pack's model for its body", e);
+			return false;
+		}
+	}
+
 	public static void init() {
 		Class<?> api;
 		try {

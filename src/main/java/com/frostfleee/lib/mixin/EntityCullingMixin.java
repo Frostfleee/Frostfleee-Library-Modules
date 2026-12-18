@@ -24,8 +24,23 @@ abstract class EntityCullingMixin {
 		if (near || !(entity instanceof LivingEntity living)) {
 			return near;
 		}
-		AABB bounds = RagdollTracker.INSTANCE.renderBounds(living);
-		return bounds != null && entity.shouldRenderAtSqrDistance(bounds.getCenter().distanceToSqr(camX, camY, camZ));
+		net.minecraft.world.phys.Vec3 body = RagdollTracker.INSTANCE.drawnPosition(living);
+		return body != null && entity.shouldRenderAtSqrDistance(body.distanceToSqr(camX, camY, camZ));
+	}
+
+	// A dead player whose corpse a stand-in draws (Ragdoll Stuff's corpse with their items) is not drawn at all: the
+	// stand-in is their body, and they would otherwise lie there twice.
+	@org.spongepowered.asm.mixin.injection.Inject(method = "shouldRender", at = @At("HEAD"), cancellable = true)
+	private void frostfleeelib$hideStoodIn(org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> cir,
+			@Local(argsOnly = true) Entity entity, @Local(argsOnly = true, ordinal = 0) double camX, @Local(argsOnly = true, ordinal = 1) double camY,
+			@Local(argsOnly = true, ordinal = 2) double camZ) {
+		// Once a frame per mob, before anything is drawn: a body in view that was not drawn last frame flickered.
+		if (entity instanceof LivingEntity living) {
+			RagdollTracker.INSTANCE.frameCheck(living, camX, camY, camZ);
+		}
+		if (com.frostfleee.lib.client.RemoteRagdolls.drawnElsewhere(entity)) {
+			cir.setReturnValue(false);
+		}
 	}
 
 	// A pushed, falling or thrown body can be drawn well away from the hitbox; it is culled by where it is drawn.

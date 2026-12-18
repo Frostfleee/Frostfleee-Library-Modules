@@ -21,11 +21,23 @@ final class PoseWatch {
 	private static final double JUMP_DEGREES = 30.0, JUMP_DEGREES_PER_TICK = 120.0, JUMP_BLOCKS = 1.5, JUMP_BLOCKS_PER_TICK = 6.0;
 	/** How many times the same kind of trouble with the same part of the same mob is written to the log. */
 	private static final int MAX_LOGGED = 2;
+	/** The same for shakes, which the self-test counts over a whole game: each one it counted should be in the log. */
+	private static final int MAX_LOGGED_SHAKES = 40;
 
 	/** How many times a part was drawn away from its body, and how many times one jumped. */
 	static long mismatches, jumps;
 	/** How many times a part reversed its turn at speed from one tick to the next: it is shaking. */
 	static long shakes;
+	/**
+	 * The same, counting a body once each moment however many of its parts shook: landing or thrown by a blast, a body
+	 * jolts several limbs in the same tick (a spider its four left legs, a zombie three limbs).
+	 */
+	static long jolts;
+	/** Bodies that kept shaking: {@link #TWITCHES} jolts or more, the last at least {@link #TWITCH_TICKS} after the first. */
+	static long twitching;
+	/** A zombie whose leg was folded through its body shook at ages 122, 126, 179 and 245: too few for the limit on the total. */
+	private static final int TWITCHES = 4;
+	private static final double TWITCH_TICKS = 40.0;
 	/** The fastest any part turned, in degrees per tick, and which one. */
 	static double fastest;
 	static String fastestPart = "none";
@@ -40,6 +52,10 @@ final class PoseWatch {
 	private static final Map<PhysicsRagdoll, Counted> COUNTED = new java.util.WeakHashMap<>();
 
 	private static final class Counted {
+		/** How many moments the body shook at, when the first was, and whether it counts as twitching. */
+		int jolts;
+		double first;
+		boolean twitching;
 		double time = Double.NaN;
 		final java.util.List<float[]> where = new java.util.ArrayList<>();
 	}
@@ -136,29 +152,50 @@ final class PoseWatch {
 		if (perTick > fastest) {
 			fastest = perTick;
 			fastestPart = EntityFilter.idOf(ragdoll.entity.getType()) + " " + String.join("/", path);
+			if (perTick > 55.0) {
+				RagdollClient.LOGGER.warn("[pose watch] fastest turn so far: {} {} degrees a tick over {} ticks at age {}, body at {} {} {}, game tick {}", fastestPart,
+						number(perTick), number(dt), number(time), number(ragdoll.entity.getX()), number(ragdoll.entity.getY()), number(ragdoll.entity.getZ()),
+						ragdoll.entity.level().getGameTime());
+				if (perTick > 65.0) {
+					ragdoll.dumpOnce("turned " + number(perTick) + " degrees a tick (" + fastestPart + ")");
+				}
+			}
 		}
 		double before = s.turn.length();
 		if (perTick > SHAKE_DEGREES_PER_TICK && before > SHAKE_DEGREES_PER_TICK && spin.dot(s.turn) < -0.5 * perTick * before) {
 			if (firstAt(ragdoll, time, now, at)) {
 				shakes++;
+				log(String.format(java.util.Locale.ROOT, "shaking at age %.1f over %.1f ticks (entity %d, shake %d; %s)", time, dt, ragdoll.entity.getId(), shakes,
+						ragdoll.shakeReport()), ragdoll, path, perTick, before, part, above, target);
 			}
-			log("shaking at age " + String.format(java.util.Locale.ROOT, "%.0f", time), ragdoll, path, perTick, before, part, above, target);
 		}
 		s.turn.set(spin);
 		s.sampled.set(now);
 		s.sampledAt = time;
 	}
 
-	/** Whether no part of this body drawn in the same place, turned the same way, has already shaken at this age. */
+	/**
+	 * Whether no part of this body turned the same way has already shaken at this age. Parts with the very same rotation
+	 * are drawn from one physics part wherever they sit: an overlay over it, or a part hung from it (a 1.21 horse's four
+	 * baby legs hang from its body, so one shake of the body read as five, 2026-12-11 Quilt 1.21: ten shakes, six real).
+	 */
 	private static boolean firstAt(PhysicsRagdoll ragdoll, double time, Quaternionf rotation, Vector3f at) {
 		Counted counted = COUNTED.computeIfAbsent(ragdoll, r -> new Counted());
 		if (counted.time != time) {
+			jolts++;
+			counted.jolts++;
+			if (counted.jolts == 1) {
+				counted.first = time;
+			}
+			if (!counted.twitching && counted.jolts >= TWITCHES && time - counted.first >= TWITCH_TICKS) {
+				counted.twitching = true;
+				twitching++;
+			}
 			counted.time = time;
 			counted.where.clear();
 		}
 		for (float[] w : counted.where) {
-			if (Math.abs(w[0] * rotation.x + w[1] * rotation.y + w[2] * rotation.z + w[3] * rotation.w) > 0.99999F
-					&& Math.abs(w[4] - at.x) < 1.0E-3F && Math.abs(w[5] - at.y) < 1.0E-3F && Math.abs(w[6] - at.z) < 1.0E-3F) {
+			if (Math.abs(w[0] * rotation.x + w[1] * rotation.y + w[2] * rotation.z + w[3] * rotation.w) > 0.99999F) {
 				return false;
 			}
 		}
@@ -173,7 +210,7 @@ final class PoseWatch {
 
 	private static void log(String what, PhysicsRagdoll ragdoll, String[] path, double degrees, double blocks, ModelPart part, Matrix4f above, Matrix4f target) {
 		String id = EntityFilter.idOf(ragdoll.entity.getType()) + " " + String.join("/", path);
-		if (logged.merge(id + what.charAt(0), 1, Integer::sum) <= MAX_LOGGED) {
+		if (logged.merge(id + what.charAt(0), 1, Integer::sum) <= (what.startsWith("shaking") ? MAX_LOGGED_SHAKES : MAX_LOGGED)) {
 			RagdollClient.LOGGER.warn("[pose watch] {}: {} ({} degrees, {} blocks; part at {} {} {} angles {} {} {} scale {} {} {}; above {}; target {})", id, what,
 					number(degrees), number(blocks), number(part.x), number(part.y), number(part.z), number(part.xRot), number(part.yRot), number(part.zRot),
 					number(part.xScale), number(part.yScale), number(part.zScale), row(above), row(target));

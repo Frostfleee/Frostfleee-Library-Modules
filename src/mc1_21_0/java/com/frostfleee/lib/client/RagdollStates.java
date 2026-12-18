@@ -33,8 +33,10 @@ public final class RagdollStates {
 	@SuppressWarnings("rawtypes")
 	public static void capture(EntityRenderer renderer, Entity entity, float partialTicks) {
 		current = null;
-		// A dying mob, or a living one whose body the server runs (gone limp with Ragdoll Stuff): both are drawn as bodies.
-		if (!(entity instanceof LivingEntity living) || !RagdollTracker.dead(living) && !RemoteRagdolls.isLimp(living.getId()) || !(renderer instanceof LivingEntityRenderer)) {
+		// A dying mob, a living one whose body the server runs (gone limp with Ragdoll Stuff), or an entity a dead one's body
+		// is drawn as (a player corpse's stand-in): all are drawn as bodies.
+		if (!(entity instanceof LivingEntity living) || !RagdollTracker.dead(living) && !RemoteRagdolls.isLimp(living.getId()) && !RemoteRagdolls.isBodyEntity(living.getId())
+				|| !(renderer instanceof LivingEntityRenderer)) {
 			return;
 		}
 		LivingEntityRenderState state = STATES.computeIfAbsent(living, RagdollStates::create);
@@ -68,6 +70,7 @@ public final class RagdollStates {
 		state.z = Mth.lerp(partialTicks, entity.zo, entity.getZ());
 		state.ageInTicks = entity.tickCount + partialTicks;
 		state.hideShadow = false;
+		state.onFire = null;
 		state.bodyRot = Mth.rotLerp(partialTicks, entity.yBodyRotO, entity.yBodyRot);
 		state.yRot = Mth.wrapDegrees(Mth.rotLerp(partialTicks, entity.yHeadRotO, entity.yHeadRot) - state.bodyRot);
 		state.xRot = entity.getViewXRot(partialTicks);

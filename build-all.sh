@@ -6,8 +6,9 @@
 # A whole patch line is labelled like 26.1.x; a span across minor versions like 26.2-26.3.
 #
 # A group shares one jar when the mod compiles to identical bytecode against each version in it and every mixin
-# target exists in each; 26.1.x and 26.2+ differ (see src/mc26_1 and src/mc26_2), and 1.21.x splits five ways
-# (src/mc1_21_0, mc1_21_2, mc1_21_5, mc1_21_9, mc1_21_11), so Fabric, Quilt and NeoForge get seven jars each. Forge
+# target exists in each; 26.1.x and 26.2-26.3 differ (see src/mc26_1 and src/mc26_2), and 1.21.x splits
+# five ways (src/mc1_21_0, mc1_21_2, mc1_21_5, mc1_21_9, mc1_21_11), so Fabric, Quilt and NeoForge get eight jars each
+# (26.4, src/mc26_4, is left out until all four loaders run it). Forge
 # also splits where its own event bus changed (1.21.6, and its events in 1.21.9) and where it started bundling MixinExtras (1.21.10):
 # eight jars.
 #
@@ -82,6 +83,8 @@ legacy_forge() { # legacy_forge <label> <compat> <forge> <mc range> <forge range
 	ship "$EXTERNAL"/forge/libs/*.jar Forge "$1"
 }
 
+# This version's jars from an earlier build go first: a jar group taken out (26.4) must not stay behind.
+rm -f "$OUT"/*/"$VERSION"/"Frostfleee Library Modules v$VERSION - "*.jar
 echo "Building Frostfleee Library Modules $VERSION into $OUT"
 for loader in fabric quilt; do
 	name=$([ $loader = fabric ] && echo Fabric || echo Quilt)
@@ -93,8 +96,12 @@ for loader in fabric quilt; do
 	legacy_fabric_like $loader $name 1.21.9-1.21.10 1.21.10 mc1_21_9 0.138.4+1.21.10 16.0.0 '>=1.21.9 <1.21.11'
 	legacy_fabric_like $loader $name 1.21.11 1.21.11 mc1_21_11 0.141.6+1.21.11 17.0.0 '>=1.21.11 <1.22'
 done
+# 26.4 waits until all four loaders run it (no Forge 26.4 yet; Quilt Loader passes itself off as Fabric Loader 0.19.5,
+# and Fabric API for 26.4 needs 0.20). Its code (src/*mc26_4) stays; put these lines back, Quilt's in the loop above.
+#fabric_like fabric Fabric 26.4 26.4 mc26_4 0.169.3+26.4 22.0.0-rc.1 '>=26.4 <26.5'
 neoforge 26.1.x 26.1.2 mc26_1 26.1.2.126 '[26.1,26.2)'
 neoforge 26.2-26.3 26.3 mc26_2 26.3.0.101 '[26.2,26.4)'
+#neoforge 26.4 26.4 mc26_4 26.4.0.2-beta '[26.4,26.5)'
 legacy_neoforge 1.21-1.21.1 1.21.1 mc1_21_0 21.1.266 '[1.21,1.21.2)'
 legacy_neoforge 1.21.2-1.21.4 1.21.4 mc1_21_2 21.4.161 '[1.21.2,1.21.5)'
 legacy_neoforge 1.21.5-1.21.8 1.21.8 mc1_21_5 21.8.57 '[1.21.5,1.21.9)'

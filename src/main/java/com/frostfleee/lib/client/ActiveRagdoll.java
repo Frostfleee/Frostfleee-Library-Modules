@@ -29,8 +29,6 @@ final class ActiveRagdoll {
 	private static final int KNOCK_OFF_WINDOW_TICKS = 8;
 	/** How fast a body leaning on a wall settles back down once nothing holds it up, in radians per tick. */
 	private static final double CONTACT_RELEASE = 0.15;
-	/** A body in lava with Sink in Lava on is gone this long after it fell in: it has gone under by then. */
-	private static final int LAVA_GONE_TICKS = com.frostfleee.lib.core.DeathFluids.LAVA_GONE_TICKS;
 
 	final LivingEntity entity;
 	DeathProfile profile;
@@ -67,6 +65,8 @@ final class ActiveRagdoll {
 	private boolean vanished;
 	/** The body as real physics, when this mob gets one; the fields above then only serve as the fallback. */
 	private PhysicsRagdoll physics;
+	/** A corpse's flames: lit if it died burning, by lava or fire after, put out only by water (see CorpseFire). */
+	private final CorpseFire fire;
 
 	ActiveRagdoll(LivingEntity entity, DeathProfile profile, long currentTick, RagdollConfig config, boolean serverBody) {
 		this.entity = entity;
@@ -76,6 +76,7 @@ final class ActiveRagdoll {
 		this.anchor = entity.position();
 		this.bodyYaw = entity.yBodyRot;
 		this.world = new MotionWorld(entity.level(), entity);
+		this.fire = new CorpseFire(entity.isOnFire() || RagdollTracker.INSTANCE.diedBurning(entity));
 		this.limbs = hasLimbPhysics(profile) ? new LimbDynamics() : null;
 		if (profile.simulated()) {
 			startMotion(config);
@@ -151,12 +152,14 @@ final class ActiveRagdoll {
 	 * by a current), then its limbs, pushed by how the body moved.
 	 */
 	void step(long currentTick, RagdollConfig config) {
+		tickFire();
 		double age = age(currentTick, 0.0F);
 		if (age < 0.0) {
 			return;
 		}
 		if (physics != null) {
 			if (!physics.failed || physics.built()) {
+				physics.vanishPieces(config);
 				// The physics world moves the body. One that failed after it had already moved is simply removed.
 				return;
 			}
@@ -242,6 +245,10 @@ final class ActiveRagdoll {
 	}
 
 	void apply(LivingEntityRenderState state, RagdollConfig config, long currentTick, float partialTicks) {
+		if (corpse()) {
+			// The corpse's own flames, not the entity's (which the server stops sending once it is gone).
+			Compat.setOnFire(state, fire.burning());
+		}
 		if (isPhysical()) {
 			applyPhysics(state, config, partialTicks);
 			return;
@@ -344,6 +351,11 @@ final class ActiveRagdoll {
 				RagdollTracker.breakShell(shulker, torso);
 				return;
 			}
+			if (physics.island.apart()) {
+				// In pieces: each leaves a puff where it lies, not the torso alone.
+				physics.puffPieces();
+				return;
+			}
 			DeathParticles.spawn(entity.level(), torso.subtract(0.0, 0.25, 0.0), new RagdollPose(), profile.height() * 0.4, 0.5, entity.getRandom());
 			return;
 		}
@@ -401,7 +413,7 @@ final class ActiveRagdoll {
 		if (physics != null && (physics.built() || !physics.failed)) {
 			boolean expired = !untilRespawn && age(currentTick, 0.0F) >= config.bodyLifetimeTicks;
 			// With Sink in Lava on, a body in lava goes under and is gone sooner.
-			if (physics.failed || physics.retired || expired || config.lavaSink && physics.lavaTicks > LAVA_GONE_TICKS) {
+			if (physics.failed || physics.retired || expired || sunk(config)) {
 				return true;
 			}
 			// A body whose chunk was unloaded has no ground left under it. Only the chunk is looked at, not the height: the
@@ -409,6 +421,10 @@ final class ActiveRagdoll {
 			// there was let go on its first tick instead of falling.
 			if (!physics.built()) {
 				return false;
+			}
+			if (physics.island.apart()) {
+				// Each piece goes on its own (see PhysicsRagdoll.vanishPieces): the body is over once the last one is.
+				return physics.island.allGone();
 			}
 			net.minecraft.world.phys.Vec3 torso = physics.torsoPosition(1.0F);
 			return !entity.level().getChunkSource().hasChunk(Mth.floor(torso.x) >> 4, Mth.floor(torso.z) >> 4);
@@ -422,6 +438,11 @@ final class ActiveRagdoll {
 			end = Math.max(end, Math.min(config.ghostMaxTicks, landed));
 		}
 		return age(currentTick, 0.0F) >= end;
+	}
+
+	/** Whether a whole body has sunk in lava (Sink in Lava); the pieces of one that came apart each sink on their own. */
+	private boolean sunk(RagdollConfig config) {
+		return physics.built() && !physics.island.apart() && com.frostfleee.lib.core.DeathFluids.goneInLava(physics.lavaTicks[0], config);
 	}
 
 	/** With Player Body Until Respawn on, a player's body has no lifetime: it goes when they respawn. */
@@ -472,6 +493,10 @@ final class ActiveRagdoll {
 	 * by distance from here.
 	 */
 	Vec3 drawnPosition() {
+		if (physics != null && physics.built()) {
+			Vec3 camera = Compat.cameraPosition();
+			return physics.nearestTo(camera.x, camera.y, camera.z);
+		}
 		AABB bounds = renderBounds();
 		return bounds != null ? bounds.getCenter() : entity.position();
 	}
@@ -489,6 +514,46 @@ final class ActiveRagdoll {
 		double z = lastFeet.z + lastPose.offsetZ;
 		return new AABB(x - reach, y - reach, z - reach, x + reach, y + reach, z + reach);
 	}
+
+	/** A dead mob's or player's body. A living one (held limp) burns as the game burns it. */
+	private boolean corpse() {
+		return entity.isDeadOrDying();
+	}
+
+	/** Whether this corpse is burning (for the self-test). */
+	boolean burning() {
+		return fire.burning();
+	}
+
+	/** Tests every part of a corpse against fire and water, once a tick (see CorpseFire). */
+	private void tickFire() {
+		if (!corpse()) {
+			return;
+		}
+		// The flames it died in may reach the client a tick after its death (see CorpseFire.diedBurning).
+		if (!entity.isRemoved() && entity.isOnFire()) {
+			fire.diedBurning(entity.deathTime);
+		}
+		Level level = entity.level();
+		fire.begin();
+		if (physics != null && physics.built() && !physics.failed) {
+			for (com.frostfleee.lib.physics.Body body : physics.bodies) {
+				double half = body.halfHeight();
+				fire.touch(level, body.x, body.y - half, body.y + half, body.z);
+			}
+			com.frostfleee.lib.physics.Body torso = physics.bodies[physics.torso];
+			fire.end(level, torso.x, torso.y, torso.z);
+			return;
+		}
+		// An animated body: the column it lies in, from where it is drawn.
+		Vec3 feet = lastFeet == null ? entity.position() : lastFeet.add(lastPose.offsetX, lastPose.offsetY, lastPose.offsetZ);
+		double top = feet.y + Math.min(profile.height(), LYING_HEIGHT);
+		fire.touch(level, feet.x, feet.y, top, feet.z);
+		fire.end(level, feet.x, (feet.y + top) / 2.0, feet.z);
+	}
+
+	/** How high an animated body is tested for fire and water: about as high as a body lying down. */
+	private static final double LYING_HEIGHT = 0.6;
 
 	boolean keptAsGhost() {
 		return keptAsGhost;

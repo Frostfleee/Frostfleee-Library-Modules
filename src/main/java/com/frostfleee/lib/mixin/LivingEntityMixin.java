@@ -1,7 +1,9 @@
 package com.frostfleee.lib.mixin;
 
 import com.frostfleee.lib.client.RagdollTracker;
+import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -14,6 +16,16 @@ abstract class LivingEntityMixin {
 	private void frostfleeelib$skipDeathPoof(CallbackInfo ci) {
 		if (RagdollTracker.INSTANCE.suppressPoof((LivingEntity) (Object) this)) {
 			ci.cancel();
+		}
+	}
+
+	// A player's burning noted as the client hears of it, not only once a tick: a client behind its server can hear of the
+	// fire, the death and the fire put out all in one tick (see RagdollTracker.diedBurning).
+	@Inject(method = "onSyncedDataUpdated(Lnet/minecraft/network/syncher/EntityDataAccessor;)V", at = @At("TAIL"))
+	private void frostfleeelib$noteBurning(EntityDataAccessor<?> key, CallbackInfo ci) {
+		LivingEntity self = (LivingEntity) (Object) this;
+		if (self instanceof Player && self.level() != null && self.level().isClientSide()) {
+			RagdollTracker.INSTANCE.noteBurning(self);
 		}
 	}
 }

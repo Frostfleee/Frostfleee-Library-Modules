@@ -47,6 +47,36 @@ class CarryOverTest {
 		}
 	}
 
+	/** A saved corpse is made again with knees and elbows exactly when it had them (see ServerRagdolls.startAgain). */
+	@Test
+	void aSavedCorpseKeepsItsKnees() {
+		for (boolean knees : new boolean[] {true, false}) {
+			String[] keys = Arrays.stream(RigBook.find("minecraft:player", false, knees).parts()).map(Rig.Part::key).toArray(String[]::new);
+			assertEquals(knees, ServerRagdolls.hadKnees(keys));
+		}
+	}
+
+	/** A saved corpse with knees and elbows, each part somewhere of its own (it came apart): each is back where it lay. */
+	@Test
+	void aSavedCorpseWithKneesIsBackPartForPart() {
+		Rig knees = RigBook.find("minecraft:zombie", false, true);
+		Body[] corpse = knees.place(5.0, 70.0, 5.0, 0.0, 1.0, 70.0).bodies();
+		String[] keys = Arrays.stream(knees.parts()).map(Rig.Part::key).toArray(String[]::new);
+		Body[] rest = ServerRagdolls.earlierRig("minecraft:zombie", false, keys).place(5.0, 70.0, 5.0, 0.0, 1.0, 70.0).bodies();
+		float[] pose = new float[corpse.length * 7];
+		for (int i = 0; i < corpse.length; i++) {
+			Body b = corpse[i];
+			System.arraycopy(new float[] {(float) b.x + 3.0F * i, (float) b.y + 1.0F, (float) b.z - 2.0F * i, (float) b.qx, (float) b.qy, (float) b.qz, (float) b.qw}, 0, pose,
+					i * 7, 7);
+		}
+		ServerRagdolls.carry(rest, keys, pose, keys, corpse);
+		for (int i = 0; i < corpse.length; i++) {
+			assertEquals(pose[i * 7], corpse[i].x, 1.0e-4, keys[i]);
+			assertEquals(pose[i * 7 + 1], corpse[i].y, 1.0e-4, keys[i]);
+			assertEquals(pose[i * 7 + 2], corpse[i].z, 1.0e-4, keys[i]);
+		}
+	}
+
 	@Test
 	void theSameRigIsCopiedPartForPart() {
 		Rig plain = RigBook.find("minecraft:cow", false);

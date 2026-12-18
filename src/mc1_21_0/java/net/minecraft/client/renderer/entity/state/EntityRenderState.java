@@ -20,6 +20,8 @@ public class EntityRenderState implements RagdollRenderData.Holder {
 	public float ageInTicks;
 	/** Set by Compat.hideShadow: the entity's shadow is not drawn under its body. */
 	public boolean hideShadow;
+	/** Set by Compat.setOnFire: whether flames are drawn on the body (a corpse's own), or null for the entity's. */
+	public Boolean onFire;
 
 	private RagdollPose pose;
 	private JointPose joints;
@@ -29,6 +31,17 @@ public class EntityRenderState implements RagdollRenderData.Holder {
 	private int arrowSeed;
 	private boolean arrowsOnDead;
 	private int wounds;
+	private net.minecraft.world.entity.LivingEntity woundedEntity;
+
+	@Override
+	public net.minecraft.world.entity.LivingEntity frostfleeelib$woundedEntity() {
+		return woundedEntity;
+	}
+
+	@Override
+	public void frostfleeelib$setWoundedEntity(net.minecraft.world.entity.LivingEntity entity) {
+		woundedEntity = entity;
+	}
 
 	@Override
 	public int frostfleeelib$wounds() {

@@ -14,13 +14,18 @@ import org.joml.Vector3f;
 
 /**
  * An outline drawn flat on the screen around one body, seen only by this player, like a highlight: the exact edge of
- * everything drawn for it. As each of the body's models is drawn (the mob itself, its armor, its other layers), every
+ * everything drawn for it. Of a body that came apart only the piece aimed at or held is outlined. As each of the body's models is drawn (the mob itself, its armor, its other layers), every
  * box of every visible part is projected onto the screen; their shapes are joined into the body's silhouette, and its
  * edge (holes included, such as the gap between two legs) is the outline. Nothing inside is filled. A mod picks the body
  * and the color with {@link #set} and draws the lines from {@link #lines} on its HUD, after the world is drawn.
  */
 public final class BodyOutline {
 	private static int entityId = -1;
+	/** The part outlined, or -1 for the whole body: with one, only the parts still joined to it are (see {@link #set}). */
+	private static int part = -1;
+	private static boolean serverPart;
+	/** For the self-test: the pieces (see Island.groups) whose boxes were put on the screen since it was last cleared. */
+	static final java.util.Set<Integer> outlinedPieces = new java.util.HashSet<>();
 	private static int color;
 	/** The screen shapes of the outlined body's boxes, as drawn this frame: x0, y0, x1, y1... from -1 to 1. */
 	private static final List<double[]> shapes = new ArrayList<>();
@@ -32,7 +37,19 @@ public final class BodyOutline {
 
 	/** Outlines the body of this entity in this color (0xAARRGGBB), or nothing when the id is -1. */
 	public static void set(int outlinedEntityId, int argb) {
+		set(outlinedEntityId, -1, false, argb);
+	}
+
+	/**
+	 * Outlines the body of this entity, seen by one of its parts: for a body that came apart (Dismemberment; a skeleton, a
+	 * blaze, a breeze), only the piece with that part. A whole body is outlined whole.
+	 *
+	 * @param server whether the part is given by the server's index, for a body the server runs
+	 */
+	static void set(int outlinedEntityId, int outlinedPart, boolean server, int argb) {
 		entityId = outlinedEntityId;
+		part = outlinedPart;
+		serverPart = server;
 		color = argb;
 	}
 
@@ -69,7 +86,12 @@ public final class BodyOutline {
 			RagdollClient.LOGGER.info("OUTLINE model {} drawn with {} (readable {})", model.getClass().getSimpleName(), ragdoll.texturesOf(model), texels != null);
 			debugWalk(Compat.root(model), "", texels == null || texels.isEmpty() ? null : texels);
 		}
-		walk(Compat.root(model), new Matrix4f(pose), camera, texels == null || texels.isEmpty() ? null : texels);
+		ModelPart root = Compat.root(model);
+		int[] pieces = ragdoll.island.groups();
+		int body = part < 0 || !ragdoll.island.apart() ? -1 : serverPart ? ragdoll.bodyOfServer(part) : part;
+		Pieces only = new Pieces(ragdoll.drivenParts(root), pieces, body < 0 || body >= pieces.length ? -1 : pieces[body]);
+		// What no part of the body moves (an elytra) goes with the torso.
+		walk(root, new Matrix4f(pose), camera, texels == null || texels.isEmpty() ? null : texels, only, pieces[ragdoll.torso]);
 	}
 
 	/** -Dfrostfleeelib.outlinedebug=true logs, once per model, every part and box the outline looks at and what it decides. */
@@ -77,7 +99,7 @@ public final class BodyOutline {
 	private static final java.util.Set<Model> LOGGED = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
 
 	private static void debugWalk(ModelPart part, String path, List<Texels> texels) {
-		var cubes = ((ModelPartAccessor) (Object) part).frostfleeelib$cubes();
+		var cubes = SkinBands.cubes(part);
 		StringBuilder line = new StringBuilder();
 		for (ModelPart.Cube cube : cubes) {
 			line.append(String.format(java.util.Locale.ROOT, " [%.1f %.1f %.1f - %.1f %.1f %.1f shown %s]", cube.minX, cube.minY, cube.minZ, cube.maxX, cube.maxY, cube.maxZ,
@@ -92,7 +114,7 @@ public final class BodyOutline {
 	private static final java.util.Map<ModelPart.Cube, float[]> DRAWN = new java.util.WeakHashMap<>();
 
 	/** The corners a box is really drawn at (its faces' vertices), in model pixels: min x, y, z, then max x, y, z. */
-	private static float[] drawnBox(ModelPart.Cube cube) {
+	static float[] drawnBox(ModelPart.Cube cube) {
 		return DRAWN.computeIfAbsent(cube, c -> {
 			float[] b = {Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
 			for (var face : Compat.polygons(c)) {
@@ -119,13 +141,27 @@ public final class BodyOutline {
 		return false;
 	}
 
-	private static void walk(ModelPart part, Matrix4f parent, Vec3 camera, List<Texels> texels) {
+	/**
+	 * Which piece of the body each part of a model belongs to.
+	 *
+	 * @param driven the body part that moves each driven model part
+	 * @param pieces the piece of each body part
+	 * @param wanted the piece to outline, or -1 for all of them
+	 */
+	private record Pieces(java.util.Map<ModelPart, Integer> driven, int[] pieces, int wanted) {
+	}
+
+	private static void walk(ModelPart part, Matrix4f parent, Vec3 camera, List<Texels> texels, Pieces only, int above) {
 		if (!part.visible) {
 			return;
 		}
+		Integer body = only.driven.get(part);
+		int piece = body == null ? above : only.pieces[body];
 		Matrix4f matrix = ModelMath.mul(new Matrix4f(parent), part);
-		if (!part.skipDraw) {
-			for (ModelPart.Cube cube : ((ModelPartAccessor) (Object) part).frostfleeelib$cubes()) {
+		if (!part.skipDraw && (only.wanted < 0 || piece == only.wanted)) {
+			// Its own boxes, not those that point into its band of the body's skin (SkinBands): the game's texture, looked at
+			// there, is often see-through, and an arm or a leg had no outline.
+			for (ModelPart.Cube cube : SkinBands.cubes(part)) {
 				// A box the texture leaves see-through (a villager's hat brim when it wears no hat) is not there.
 				if (texels != null && !shown(texels, cube)) {
 					continue;
@@ -149,11 +185,12 @@ public final class BodyOutline {
 				// With the HUD hidden (F1) nothing takes the frame's shapes: they are not kept past a few frames' worth.
 				if (seen && shapes.size() < MAX_SHAPES) {
 					shapes.add(shape);
+					outlinedPieces.add(piece);
 				}
 			}
 		}
 		for (ModelPart child : List.copyOf(((ModelPartAccessor) (Object) part).frostfleeelib$children().values())) {
-			walk(child, matrix, camera, texels);
+			walk(child, matrix, camera, texels, only, piece);
 		}
 	}
 

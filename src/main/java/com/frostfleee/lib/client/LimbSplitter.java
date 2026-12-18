@@ -56,7 +56,7 @@ final class LimbSplitter {
 
 	/** Where along the limb (its own Y, in pixels) to cut it, or NaN for a part that should stay whole. */
 	static float planeOf(ModelPart limb) {
-		List<ModelPart.Cube> cubes = ((ModelPartAccessor) (Object) limb).frostfleeelib$cubes();
+		List<ModelPart.Cube> cubes = SkinBands.cubes(limb);
 		if (cubes.isEmpty()) {
 			return Float.NaN;
 		}
@@ -93,7 +93,7 @@ final class LimbSplitter {
 			}
 		}
 		ModelPartAccessor access = (ModelPartAccessor) (Object) limb;
-		List<ModelPart.Cube> cubes = access.frostfleeelib$cubes();
+		List<ModelPart.Cube> cubes = SkinBands.cubes(limb);
 		float minX = Float.MAX_VALUE, minZ = Float.MAX_VALUE, maxX = -Float.MAX_VALUE, maxZ = -Float.MAX_VALUE;
 		for (ModelPart.Cube cube : cubes) {
 			minX = Math.min(minX, cube.minX);
@@ -118,7 +118,7 @@ final class LimbSplitter {
 		List<Overlay> overlays = new ArrayList<>();
 		for (Map.Entry<String, ModelPart> child : access.frostfleeelib$children().entrySet()) {
 			ModelPart whole = child.getValue();
-			List<ModelPart.Cube> wholeCubes = ((ModelPartAccessor) (Object) whole).frostfleeelib$cubes();
+			List<ModelPart.Cube> wholeCubes = SkinBands.cubes(whole);
 			if (child.getKey().startsWith("frostfleeelib_") || wholeCubes.isEmpty() || !sitsOnParent(whole)) {
 				continue;
 			}
@@ -232,7 +232,7 @@ final class LimbSplitter {
 	 * A cube with the given faces, moved by minus the offset. The game only builds cubes from a texture layout, so
 	 * one is built with the right number of faces and its faces are then replaced.
 	 */
-	private static ModelPart.Cube cube(float minX, float minY, float minZ, float maxX, float maxY, float maxZ, List<ModelPart.Polygon> faces,
+	static ModelPart.Cube cube(float minX, float minY, float minZ, float maxX, float maxY, float maxZ, List<ModelPart.Polygon> faces,
 			float offsetX, float offsetY, float offsetZ, float widthX) {
 		Direction[] directions = Direction.values();
 		if (faces.size() > directions.length) {

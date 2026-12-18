@@ -47,6 +47,7 @@ abstract class LivingEntityRendererMixin {
 			return;
 		}
 		PhysicsPoseApplier.drawing = pose != null || state != null && RagdollRenderData.physics(state) != null ? state : null;
+		frostfleeelib$tintCleared = 0;
 	}
 
 	// This version keeps no light on the entity: a body lying away from the entity is lit where it lies.
@@ -100,16 +101,29 @@ abstract class LivingEntityRendererMixin {
 	@Inject(method = RENDER, at = @At("TAIL"))
 	private void frostfleeelib$doneDrawing(LivingEntity entity, float yaw, float partialTicks, PoseStack poseStack, MultiBufferSource buffers, int light, CallbackInfo ci) {
 		PhysicsPoseApplier.drawing = null;
+		if (frostfleeelib$tintCleared > 0) {
+			RagdollRenderData.noteTintCleared(entity.getType(), frostfleeelib$tintCleared);
+		}
 		// The model is shared with the living mobs of this kind: they must not be drawn with the body's pose.
 		PoseKeeper.restore();
 	}
 
-	// The red death tint, unless turned off.
-	@ModifyExpressionValue(method = RENDER, at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/entity/LivingEntityRenderer;getOverlayCoords(Lnet/minecraft/world/entity/LivingEntity;F)I"))
-	private int frostfleeelib$deathTint(int overlay, @Local(argsOnly = true) LivingEntity entity) {
+	// The red death tint, unless turned off. Before 1.21.2 every layer asks for the tint itself (a villager's clothes,
+	// a sheep's wool, a horse's markings, other mods' layers), so the answer changes where it is made, not only for the
+	// model's own draw: a villager's body stayed red in its clothes (Ragdoll Deaths GitHub issue 10).
+	@Inject(method = "getOverlayCoords(Lnet/minecraft/world/entity/LivingEntity;F)I", at = @At("RETURN"), cancellable = true)
+	private static void frostfleeelib$deathTint(LivingEntity entity, float whiteOverlay, org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Integer> cir) {
 		LivingEntityRenderState state = frostfleeelib$state(entity);
-		return state != null && !state.hasRedOverlay ? OverlayTexture.NO_OVERLAY : overlay;
+		if (state != null && !state.hasRedOverlay) {
+			if (cir.getReturnValueI() != OverlayTexture.NO_OVERLAY) {
+				frostfleeelib$tintCleared++;
+			}
+			cir.setReturnValue(OverlayTexture.NO_OVERLAY);
+		}
 	}
+
+	/** For the self-test: how many draws of the entity being drawn (its model, each layer) had the red tint taken off. */
+	private static int frostfleeelib$tintCleared;
 
 	// A body that has been in lava is drawn burnt: its colours are multiplied down to almost black.
 	@ModifyArg(method = RENDER, at = @At(value = "INVOKE", target = "Lnet/minecraft/client/model/EntityModel;renderToBuffer(Lcom/mojang/blaze3d/vertex/PoseStack;Lcom/mojang/blaze3d/vertex/VertexConsumer;III)V"), index = 4)

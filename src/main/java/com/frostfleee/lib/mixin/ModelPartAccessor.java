@@ -19,4 +19,9 @@ public interface ModelPartAccessor {
 	@Mutable
 	@Accessor("children")
 	void frostfleeelib$setChildren(Map<String, ModelPart> children);
+
+	/** Replaces the cube list, to draw a body's repeated parts from their own patch of its skin (see SkinBands). */
+	@Mutable
+	@Accessor("cubes")
+	void frostfleeelib$setCubes(List<ModelPart.Cube> cubes);
 }

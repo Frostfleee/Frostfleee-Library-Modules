@@ -17,7 +17,8 @@ final class BloodPaint {
 
 	/**
 	 * Adds {@code count} splotches. A splotch's middle is a drawn pixel picked at random, from the whole texture or from
-	 * {@code rect} ({x0, y0, x1, y1}, exclusive ends), and it stays inside {@code rect} when one is given.
+	 * {@code rect} ({x0, y0, x1, y1}, exclusive ends), and it stays inside {@code rect} when one is given. {@code height}
+	 * may be the texture's several times over, for a copy stacked in bands.
 	 *
 	 * @param size 1 for an ordinary splotch, more for a bigger one (a wound)
 	 */
@@ -76,8 +77,9 @@ final class BloodPaint {
 		amount[at] = Math.max(amount[at], value);
 	}
 
+	/** Whether the pixel is drawn; y may be in a lower band of a stacked copy (see SkinBands), the same texture again. */
 	private static boolean opaque(NativeImage image, int x, int y) {
-		return (Compat.getPixel(image, x, y) >>> 24) > 16;
+		return (Compat.getPixel(image, x, y % image.getHeight()) >>> 24) > 16;
 	}
 
 	/** The pixel with this much blood over it; the skin's shading still shows through a little. */
